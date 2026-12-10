@@ -35,6 +35,7 @@ export const OrderTrackingPage: React.FC = () => {
   const { settings } = useStoreSettings();
 
   const trackingToken = searchParams.get('token') || '';
+  const [verifiedToken, setVerifiedToken] = useState(trackingToken);
   const [orderNumber, setOrderNumber] = useState(searchParams.get('orderNumber') || '');
   const [phone, setPhone] = useState(searchParams.get('phone') || '');
   const [loading, setLoading] = useState(false);
@@ -66,6 +67,9 @@ export const OrderTrackingPage: React.FC = () => {
 
       if (res.data?.success && res.data?.order) {
         setOrder(res.data.order);
+        if (res.data.trackingToken) {
+          setVerifiedToken(res.data.trackingToken);
+        }
       } else {
         setError(res.data?.message || 'No matching order found. Please check your order number and mobile number.');
         setOrder(null);
@@ -94,6 +98,7 @@ export const OrderTrackingPage: React.FC = () => {
         if (isMounted && res.data?.success && res.data?.order) {
           setOrder(res.data.order);
           setOrderNumber(res.data.order.orderNumber || '');
+          setVerifiedToken(trackingToken);
         }
       } catch (err: any) {
         if (isMounted) {
@@ -287,7 +292,10 @@ export const OrderTrackingPage: React.FC = () => {
                 >
                   {order.orderStatus.replace(/_/g, ' ')}
                 </span>
-                <p className="text-[11px] text-stone-400 mt-1">Payment: {order.paymentMethod} &bull; {order.paymentInfo?.status || 'PENDING'}</p>
+                <p className="text-[11px] text-stone-400 mt-1">
+                  Payment: {order.paymentMethod} &bull;{' '}
+                  {order.paymentInfo?.status || (order as { paymentStatus?: string }).paymentStatus || 'PENDING'}
+                </p>
               </div>
             </div>
 
@@ -471,7 +479,7 @@ export const OrderTrackingPage: React.FC = () => {
               <div className="space-y-2">
                 <a
                   href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/orders/${order._id}/invoice${
-                    trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''
+                    verifiedToken ? `?token=${encodeURIComponent(verifiedToken)}` : ''
                   }`}
                   target="_blank"
                   rel="noopener noreferrer"

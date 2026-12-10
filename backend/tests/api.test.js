@@ -1222,4 +1222,52 @@ describe('Aura Fashion E-Commerce Backend Test Suite', () => {
       else process.env.ADMIN_FRONTEND_URL = prevAdmin;
     }
   });
+
+  test('31. Hosted Env Detection, Health Diagnostics & Normalized Order Tracking Lookup', async () => {
+    // 31a: Render hosted env refuses localhost fallback even when NODE_ENV is unset
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevRender = process.env.RENDER;
+    const prevFrontend = process.env.FRONTEND_URL;
+    const prevClient = process.env.CLIENT_URL;
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.RENDER = 'true';
+      delete process.env.FRONTEND_URL;
+      delete process.env.CLIENT_URL;
+      assert.throws(() => getFrontendUrl(), /FRONTEND_URL/);
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevRender === undefined) delete process.env.RENDER;
+      else process.env.RENDER = prevRender;
+      if (prevFrontend === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = prevFrontend;
+      if (prevClient === undefined) delete process.env.CLIENT_URL;
+      else process.env.CLIENT_URL = prevClient;
+    }
+
+    // 31b: Health check returns safe database and frontend configuration flags
+    const healthRes = await request.get('/api/health');
+    assert.equal(healthRes.status, 200);
+    assert.ok(['persistent-mongodb', 'in-memory-fallback', 'disconnected'].includes(healthRes.body.database));
+    assert.equal(typeof healthRes.body.frontendUrlConfigured, 'boolean');
+
+    // 31c: Manual tracking matches normalized order number (# / en-dash / spaces) and registered user.phone
+    const ownedOrderDoc = await Order.findOne({ user: customerId });
+    assert.ok(ownedOrderDoc);
+    const customerDoc = await User.findById(customerId);
+    customerDoc.phone = '7075267357';
+    await customerDoc.save();
+
+    const dashedWithHash = `#${ownedOrderDoc.orderNumber.replace(/-/g, ' – ').toLowerCase()}`;
+    const regPhoneTrackRes = await request.post('/api/orders/track').send({
+      orderNumber: dashedWithHash,
+      phone: '+91 7075267357'
+    });
+    assert.equal(regPhoneTrackRes.status, 200);
+    assert.equal(regPhoneTrackRes.body.success, true);
+    assert.equal(regPhoneTrackRes.body.order.orderNumber, ownedOrderDoc.orderNumber);
+    assert.ok(regPhoneTrackRes.body.trackingToken);
+    assert.equal(regPhoneTrackRes.body.order.paymentInfo.status, ownedOrderDoc.paymentInfo.status);
+  });
 });

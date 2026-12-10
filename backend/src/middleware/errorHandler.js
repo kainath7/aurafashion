@@ -1,3 +1,5 @@
+import { isHostedProductionEnv } from '../config/urls.js';
+
 export const errorHandler = (err, req, res, next) => {
   console.error('[Error Details]:', err.stack || err.message || err);
 
@@ -28,6 +30,6 @@ export const errorHandler = (err, req, res, next) => {
   res.status(statusCode).json({
     success: false,
     message,
-    stack: process.env.NODE_ENV === 'production' ? null : err.stack
+    stack: isHostedProductionEnv() ? null : err.stack
   });
 };

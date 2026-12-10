@@ -9,6 +9,13 @@ export const isLocalhostHostname = (hostname = '') => {
   return false;
 };
 
+export const isHostedProductionEnv = () =>
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.RENDER) ||
+  Boolean(process.env.RENDER_EXTERNAL_URL) ||
+  Boolean(process.env.RAILWAY_ENVIRONMENT) ||
+  Boolean(process.env.FLY_APP_NAME);
+
 const parseCandidates = (...envValues) =>
   envValues
     .filter((v) => typeof v === 'string' && v.trim().length > 0)
@@ -35,7 +42,7 @@ const validateUrlCandidate = (candidate, { requireHttps = false, forbidLocalhost
  * and never falls back to localhost.
  */
 export const getFrontendUrl = () => {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const isProduction = isHostedProductionEnv();
   const candidates = parseCandidates(process.env.FRONTEND_URL, process.env.CLIENT_URL);
 
   for (const candidate of candidates) {
@@ -60,7 +67,7 @@ export const getFrontendUrl = () => {
  * In production, never falls back to localhost:5174; returns null if not configured.
  */
 export const getAdminFrontendUrl = () => {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const isProduction = isHostedProductionEnv();
   const candidates = parseCandidates(process.env.ADMIN_FRONTEND_URL, process.env.ADMIN_URL);
 
   for (const candidate of candidates) {
@@ -82,7 +89,7 @@ export const getAdminFrontendUrl = () => {
  * Resolves the public HTTPS logo URL for email headers without exposing private backend URLs.
  */
 export const getEmailLogoUrl = (frontendUrl) => {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const isProduction = isHostedProductionEnv();
   const explicitLogo = process.env.EMAIL_LOGO_URL?.trim();
 
   if (explicitLogo) {
@@ -107,7 +114,7 @@ const LOCALHOST_URL_REGEX =
  * Final safeguard ensuring production outgoing emails never contain localhost or 127.0.0.1 URLs.
  */
 export const assertNoLocalhostInProductionEmail = ({ html = '', text = '' }) => {
-  if (process.env.NODE_ENV !== 'production') return;
+  if (!isHostedProductionEnv()) return;
   if (LOCALHOST_URL_REGEX.test(html) || LOCALHOST_URL_REGEX.test(text)) {
     throw new Error(
       'Blocked outgoing production email containing a localhost or 127.0.0.1 URL.'

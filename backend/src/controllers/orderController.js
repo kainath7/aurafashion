@@ -9,7 +9,7 @@ import Coupon from '../models/Coupon.js';
 import Cart from '../models/Cart.js';
 import { getRazorpayInstance, verifyRazorpaySignature } from '../config/razorpay.js';
 import { getIO } from '../sockets/socketHandler.js';
-import { verifyOrderTrackingToken } from '../utils/orderTrackingToken.js';
+import { generateOrderTrackingToken, verifyOrderTrackingToken } from '../utils/orderTrackingToken.js';
 import PDFDocument from 'pdfkit';
 import {
   sendOrderConfirmationEmail,
@@ -448,6 +448,9 @@ const formatTrackedOrderProjection = (order) => ({
   trackingNumber: order.trackingNumber,
   paymentMethod: order.paymentMethod,
   paymentStatus: order.paymentInfo?.status,
+  paymentInfo: {
+    status: order.paymentInfo?.status
+  },
   customerInfo: {
     name: order.customerInfo?.name,
     phone: order.customerInfo?.phone ? `******${order.customerInfo.phone.slice(-4)}` : ''
@@ -463,6 +466,20 @@ const formatTrackedOrderProjection = (order) => ({
   pricing: order.pricing
 });
 
+const escapeRegex = (str = '') => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const normalizeOrderNumberInput = (raw = '') =>
+  raw
+    .toString()
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\s*-\s*/g, '-')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+
+const extractLast10Digits = (raw = '') => raw.toString().replace(/\D/g, '').slice(-10);
+
 // @desc    Track order without customer login (Order Number + Registered Mobile)
 // @route   POST /api/orders/track
 // @access  Public
@@ -477,19 +494,19 @@ export const trackOrder = async (req, res, next) => {
       });
     }
 
-    const cleanOrderNumber = orderNumber.toString().trim().toUpperCase();
-    const cleanInputPhone = phone.toString().replace(/\D/g, '');
+    const cleanOrderNumber = normalizeOrderNumberInput(orderNumber);
+    const cleanInputPhone = extractLast10Digits(phone);
 
-    if (cleanInputPhone.length < 10) {
+    if (!cleanOrderNumber || cleanInputPhone.length < 10) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide a valid 10-digit mobile number.'
+        message: 'Please provide a valid Order Number and 10-digit mobile number.'
       });
     }
 
     const order = await Order.findOne({
-      orderNumber: { $regex: new RegExp(`^${cleanOrderNumber}$`, 'i') }
-    });
+      orderNumber: { $regex: new RegExp(`^${escapeRegex(cleanOrderNumber)}$`, 'i') }
+    }).populate('user', 'phone');
 
     if (!order) {
       return res.status(404).json({
@@ -498,14 +515,15 @@ export const trackOrder = async (req, res, next) => {
       });
     }
 
-    const custPhone = (order.customerInfo?.phone || '').replace(/\D/g, '');
-    const shipPhone = (order.shippingAddress?.phone || '').replace(/\D/g, '');
+    const candidatePhones = [
+      order.customerInfo?.phone,
+      order.shippingAddress?.phone,
+      order.user?.phone
+    ]
+      .map(extractLast10Digits)
+      .filter((digits) => digits.length === 10);
 
-    const phoneMatched =
-      (custPhone && (custPhone === cleanInputPhone || custPhone.endsWith(cleanInputPhone) || cleanInputPhone.endsWith(custPhone))) ||
-      (shipPhone && (shipPhone === cleanInputPhone || shipPhone.endsWith(cleanInputPhone) || cleanInputPhone.endsWith(shipPhone)));
-
-    if (!phoneMatched) {
+    if (!candidatePhones.includes(cleanInputPhone)) {
       return res.status(404).json({
         success: false,
         message: 'No order found matching the provided order number and mobile number.'
@@ -514,6 +532,7 @@ export const trackOrder = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
+      trackingToken: generateOrderTrackingToken(order),
       order: formatTrackedOrderProjection(order)
     });
   } catch (error) {

@@ -8,6 +8,8 @@ import { fileURLToPath } from 'url';
 import { errorHandler } from './middleware/errorHandler.js';
 import { apiLimiter } from './middleware/rateLimiter.js';
 import { corsOptions } from './config/cors.js';
+import { getDatabaseStatus } from './config/db.js';
+import { getFrontendUrl } from './config/urls.js';
 
 import authRoutes from './routes/authRoutes.js';
 import adminAuthRoutes from './routes/adminAuthRoutes.js';
@@ -54,11 +56,21 @@ app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
+  const dbStatus = getDatabaseStatus();
+  let frontendUrlConfigured = false;
+  try {
+    frontendUrlConfigured = Boolean(getFrontendUrl());
+  } catch {
+    frontendUrlConfigured = false;
+  }
+
   res.json({
     status: 'healthy',
     shop: 'Aura Fashion',
     owner: 'Kainath',
     location: 'Bengaluru, Karnataka, India',
+    database: dbStatus.mode,
+    frontendUrlConfigured,
     timestamp: new Date().toISOString()
   });
 });
