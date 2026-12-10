@@ -18,6 +18,12 @@ import {
 import api from '../services/api';
 import { Product, Category } from '../types';
 import { getImageUrl, handleImageError } from '../utils/imageUrl';
+import { ExternalShoppingLinksEditor } from '../components/ExternalShoppingLinksEditor';
+import {
+  ExternalLinkDraft,
+  externalLinksToDrafts,
+  isValidHttpUrl
+} from '../utils/externalMarketplace';
 
 export const ProductManagementPage: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
@@ -57,8 +63,23 @@ export const ProductManagementPage: React.FC = () => {
   const [filePreviews, setFilePreviews] = useState<string[]>([]);
   const [existingImages, setExistingImages] = useState<any[]>([]);
   const [primaryImageIndex, setPrimaryImageIndex] = useState<number>(0);
+  const [externalShoppingLinks, setExternalShoppingLinks] = useState<ExternalLinkDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+
+  const cleanupExternalObjectUrls = (links: ExternalLinkDraft[]) => {
+    links.forEach((link) => {
+      if (link.uploadedPreviewUrl) {
+        URL.revokeObjectURL(link.uploadedPreviewUrl);
+      }
+    });
+  };
+
+  const closeProductModal = () => {
+    cleanupExternalObjectUrls(externalShoppingLinks);
+    setExternalShoppingLinks([]);
+    setIsModalOpen(false);
+  };
 
   const fetchProducts = async () => {
     try {
@@ -116,6 +137,8 @@ export const ProductManagementPage: React.FC = () => {
     setFilePreviews([]);
     setExistingImages([]);
     setPrimaryImageIndex(0);
+    cleanupExternalObjectUrls(externalShoppingLinks);
+    setExternalShoppingLinks([]);
     setFormError('');
 
     // Generate initial variants
@@ -145,6 +168,8 @@ export const ProductManagementPage: React.FC = () => {
     setExistingImages(p.images || []);
     const primIdx = p.images?.findIndex((i) => i.isPrimary);
     setPrimaryImageIndex(primIdx !== undefined && primIdx >= 0 ? primIdx : 0);
+    cleanupExternalObjectUrls(externalShoppingLinks);
+    setExternalShoppingLinks(externalLinksToDrafts(p.externalShoppingLinks));
     setFormError('');
 
     // Load existing variants if available
@@ -278,6 +303,32 @@ export const ProductManagementPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+
+    const invalidIndex = externalShoppingLinks.findIndex(
+      (link) => !isValidHttpUrl(link.productUrl)
+    );
+    if (invalidIndex !== -1) {
+      const firstInvalid = externalShoppingLinks[invalidIndex];
+      setExternalShoppingLinks((prev) =>
+        prev.map((item) =>
+          !isValidHttpUrl(item.productUrl)
+            ? {
+                ...item,
+                isEditing: true,
+                urlError: 'Please enter a valid http:// or https:// product URL.'
+              }
+            : item
+        )
+      );
+      setFormError(
+        `External Shopping Link #${invalidIndex + 1} needs a valid http:// or https:// URL (or delete it if not needed).`
+      );
+      setTimeout(() => {
+        document.getElementById(`ext-url-${firstInvalid.clientKey}`)?.focus();
+      }, 0);
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -301,6 +352,36 @@ export const ProductManagementPage: React.FC = () => {
       // Append variants payload
       formData.append('variants', JSON.stringify(generatedVariants));
 
+      // Append optional external shopping links & any manually uploaded marketplace images
+      const externalFiles: File[] = [];
+      const serializedExternalLinks = externalShoppingLinks.map((link) => {
+        let uploadImageIndex: number | undefined;
+        if (link.uploadedFile) {
+          uploadImageIndex = externalFiles.length;
+          externalFiles.push(link.uploadedFile);
+        }
+        return {
+          ...(link._id ? { _id: link._id } : {}),
+          marketplace: link.marketplace,
+          productUrl: link.productUrl.trim(),
+          productTitle: link.productTitle.trim(),
+          productImage: link.uploadedFile
+            ? ''
+            : link.previewError
+            ? ''
+            : link.productImage.trim(),
+          productImagePublicId: link.uploadedFile ? '' : link.productImagePublicId || '',
+          customLabel: link.customLabel.trim(),
+          enabled: link.enabled,
+          ...(uploadImageIndex !== undefined ? { uploadImageIndex } : {})
+        };
+      });
+
+      formData.append('externalShoppingLinks', JSON.stringify(serializedExternalLinks));
+      externalFiles.forEach((file) => {
+        formData.append('externalImages', file);
+      });
+
       // Append files
       selectedFiles.forEach((file) => {
         formData.append('images', file);
@@ -317,7 +398,7 @@ export const ProductManagementPage: React.FC = () => {
         });
       }
 
-      setIsModalOpen(false);
+      closeProductModal();
       await fetchProducts();
     } catch (err: any) {
       setFormError(err.response?.data?.message || err.message || 'Error saving product');
@@ -426,7 +507,15 @@ export const ProductManagementPage: React.FC = () => {
                           />
                           <div>
                             <p className="font-bold text-slate-800 line-clamp-1">{p.name}</p>
-                            <p className="text-[11px] text-slate-400">{p.brand} &bull; {p.fabric || 'Fabric'}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {p.brand} &bull; {p.fabric || 'Fabric'}
+                              {(p.externalShoppingLinks?.filter((l) => l.enabled).length || 0) > 0 && (
+                                <span className="ml-1.5 text-[#832729] font-semibold">
+                                  &bull; {p.externalShoppingLinks!.filter((l) => l.enabled).length} external{' '}
+                                  {p.externalShoppingLinks!.filter((l) => l.enabled).length === 1 ? 'link' : 'links'}
+                                </span>
+                              )}
+                            </p>
                           </div>
                         </div>
                       </td>
@@ -497,7 +586,9 @@ export const ProductManagementPage: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto relative my-8">
             <button
-              onClick={() => setIsModalOpen(false)}
+              type="button"
+              onClick={closeProductModal}
+              aria-label="Close modal"
               className="absolute top-6 right-6 text-slate-400 hover:text-slate-700"
             >
               <X className="w-5 h-5" />
@@ -889,6 +980,12 @@ export const ProductManagementPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* External Shopping Links (Optional) */}
+              <ExternalShoppingLinksEditor
+                links={externalShoppingLinks}
+                onChange={setExternalShoppingLinks}
+              />
+
               {/* Flags */}
               <div className="pt-2 border-t flex flex-wrap gap-6">
                 <label className="flex items-center gap-2 cursor-pointer font-semibold">
@@ -932,7 +1029,7 @@ export const ProductManagementPage: React.FC = () => {
               <div className="flex justify-end gap-3 pt-4 border-t">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={closeProductModal}
                   className="px-5 py-2.5 border border-slate-300 rounded-lg font-semibold text-slate-700"
                 >
                   Cancel

@@ -17,10 +17,21 @@ export const initSocket = (server, clientOrigin, adminOrigin) => {
       },
       methods: ['GET', 'POST'],
       credentials: true
-    }
+    },
+    transports: ['polling', 'websocket'],
+    allowUpgrades: true,
+    pingTimeout: 60000,
+    pingInterval: 25000
+  });
+
+  io.engine.on('connection_error', (err) => {
+    console.warn('[Socket Engine Connection Error]:', err.code, err.message);
   });
 
   io.on('connection', (socket) => {
+    socket.on('error', (err) => {
+      console.warn('[Socket Client Error]:', err.message);
+    });
     // Admin joins private administrative room with valid JWT
     socket.on('join_admin_channel', (token) => {
       try {

@@ -4,6 +4,11 @@ import Category from '../models/Category.js';
 import InventoryTransaction from '../models/InventoryTransaction.js';
 import { uploadToCloudinary, deleteFromCloudinary } from '../config/cloudinary.js';
 import { broadcastEvent } from '../sockets/socketHandler.js';
+import {
+  fetchExternalProductMetadata,
+  normalizeOptionalImageRef,
+  processExternalShoppingLinksInput
+} from '../services/externalMarketplaceService.js';
 
 const slugify = (text) => {
   return text
@@ -37,6 +42,12 @@ const formatProductForResponse = (productDoc, req = null) => {
       url: normalizeImageUrl(img.url, req)
     }));
   }
+  p.externalShoppingLinks = Array.isArray(p.externalShoppingLinks)
+    ? p.externalShoppingLinks.map((link) => ({
+        ...link,
+        productImage: normalizeOptionalImageRef(link.productImage, req)
+      }))
+    : [];
   return p;
 };
 
@@ -708,7 +719,8 @@ export const createProduct = async (req, res, next) => {
       isBestSeller,
       isActive,
       primaryImageIndex,
-      variants
+      variants,
+      externalShoppingLinks
     } = req.body;
 
     if (!name || !description || !category || !basePrice) {
@@ -716,6 +728,25 @@ export const createProduct = async (req, res, next) => {
         success: false,
         message: 'Product name, description, category, and base price are required'
       });
+    }
+
+    const productFiles = Array.isArray(req.files) ? req.files : req.files?.images || [];
+    const externalFiles = Array.isArray(req.files) ? [] : req.files?.externalImages || [];
+
+    let processedExternalLinks = [];
+    if (externalShoppingLinks !== undefined) {
+      try {
+        processedExternalLinks = await processExternalShoppingLinksInput(
+          externalShoppingLinks,
+          externalFiles,
+          uploadToCloudinary
+        );
+      } catch (linkErr) {
+        return res.status(linkErr.statusCode || 400).json({
+          success: false,
+          message: linkErr.message
+        });
+      }
     }
 
     let slug = slugify(name);
@@ -728,9 +759,9 @@ export const createProduct = async (req, res, next) => {
 
     // Process images
     const images = [];
-    if (req.files && req.files.length > 0) {
-      for (let i = 0; i < req.files.length; i++) {
-        const file = req.files[i];
+    if (productFiles.length > 0) {
+      for (let i = 0; i < productFiles.length; i++) {
+        const file = productFiles[i];
         const uploadResult = await uploadToCloudinary(file.buffer, 'aura_fashion/products');
         images.push({
           url: uploadResult.url,
@@ -793,7 +824,8 @@ export const createProduct = async (req, res, next) => {
       isNewArrival: isNewArrival === 'true' || isNewArrival === true,
       isTrending: isTrending === 'true' || isTrending === true,
       isBestSeller: isBestSeller === 'true' || isBestSeller === true,
-      isActive: isActive !== undefined ? isActive === 'true' || isActive === true : true
+      isActive: isActive !== undefined ? isActive === 'true' || isActive === true : true,
+      externalShoppingLinks: processedExternalLinks
     });
 
     // Create size/color matrix variants
@@ -877,8 +909,42 @@ export const updateProduct = async (req, res, next) => {
       isBestSeller,
       isActive,
       existingImages,
-      primaryImageIndex
+      primaryImageIndex,
+      externalShoppingLinks
     } = req.body;
+
+    const productFiles = Array.isArray(req.files) ? req.files : req.files?.images || [];
+    const externalFiles = Array.isArray(req.files) ? [] : req.files?.externalImages || [];
+
+    if (externalShoppingLinks !== undefined) {
+      let processedExternalLinks;
+      try {
+        processedExternalLinks = await processExternalShoppingLinksInput(
+          externalShoppingLinks,
+          externalFiles,
+          uploadToCloudinary
+        );
+      } catch (linkErr) {
+        return res.status(linkErr.statusCode || 400).json({
+          success: false,
+          message: linkErr.message
+        });
+      }
+
+      const keptExternalPublicIds = new Set(
+        processedExternalLinks.map((l) => l.productImagePublicId).filter(Boolean)
+      );
+      if (Array.isArray(product.externalShoppingLinks)) {
+        for (const oldLink of product.externalShoppingLinks) {
+          if (oldLink.productImagePublicId && !keptExternalPublicIds.has(oldLink.productImagePublicId)) {
+            deleteFromCloudinary(oldLink.productImagePublicId).catch((err) => {
+              console.warn('[External Image Delete Warning]:', err.message);
+            });
+          }
+        }
+      }
+      product.externalShoppingLinks = processedExternalLinks;
+    }
 
     if (name && name !== product.name) {
       product.name = name;
@@ -930,8 +996,8 @@ export const updateProduct = async (req, res, next) => {
     }
 
     // Handle newly uploaded files
-    if (req.files && req.files.length > 0) {
-      for (const file of req.files) {
+    if (productFiles.length > 0) {
+      for (const file of productFiles) {
         const uploadResult = await uploadToCloudinary(file.buffer, 'aura_fashion/products');
         updatedImages.push({
           url: uploadResult.url,
@@ -986,6 +1052,14 @@ export const deleteProduct = async (req, res, next) => {
       for (const img of product.images) {
         if (img.public_id) {
           deleteFromCloudinary(img.public_id).catch(() => {});
+        }
+      }
+    }
+
+    if (Array.isArray(product.externalShoppingLinks)) {
+      for (const extLink of product.externalShoppingLinks) {
+        if (extLink.productImagePublicId) {
+          deleteFromCloudinary(extLink.productImagePublicId).catch(() => {});
         }
       }
     }
@@ -1046,6 +1120,37 @@ export const getProductsBatch = async (req, res, next) => {
       count: sortedProducts.length,
       products: sortedProducts
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Fetch external marketplace product metadata (official/affiliate API or compliant public metadata)
+// @route   POST /api/products/external-metadata
+// @access  Private (Admin)
+export const fetchExternalMetadataController = async (req, res, next) => {
+  try {
+    const { productUrl, marketplace } = req.body || {};
+
+    if (!productUrl || typeof productUrl !== 'string' || !productUrl.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'External product URL is required.'
+      });
+    }
+
+    try {
+      const result = await fetchExternalProductMetadata({
+        productUrl: productUrl.trim(),
+        marketplace
+      });
+      return res.json(result);
+    } catch (validationErr) {
+      return res.status(400).json({
+        success: false,
+        message: validationErr.message || 'Invalid external product URL.'
+      });
+    }
   } catch (error) {
     next(error);
   }

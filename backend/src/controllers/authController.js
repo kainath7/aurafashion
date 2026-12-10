@@ -356,8 +356,8 @@ export const forgotPassword = async (req, res, next) => {
 
     await user.save({ validateBeforeSave: false });
 
-    // Send email with the raw token in link, dynamically detecting client origin
-    const emailResult = await sendPasswordResetEmail(user, rawResetToken, req.headers.origin);
+    // Send email with the raw token using validated production FRONTEND_URL
+    const emailResult = await sendPasswordResetEmail(user, rawResetToken);
 
     if (!emailResult.success) {
       // Invalidate the token so an undelivered token does not hang

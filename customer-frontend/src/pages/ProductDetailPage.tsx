@@ -19,6 +19,7 @@ import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { useStoreSettings } from '../context/StoreSettingsContext';
 import { ProductCard } from '../components/ProductCard';
+import { ExternalShoppingOptions } from '../components/ExternalShoppingOptions';
 import { getImageUrl, handleImageError, FALLBACK_PRODUCT_IMAGE } from '../utils/imageUrl';
 
 // Reusable horizontal carousel section for recommendations
@@ -283,62 +284,69 @@ export const ProductDetailPage: React.FC = () => {
       </nav>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16">
-        {/* Left: Product Image Gallery */}
-        <div className="flex flex-col-reverse sm:flex-row gap-4">
-          {/* Thumbnail Strip */}
-          <div className="flex sm:flex-col gap-3 overflow-x-auto sm:overflow-y-auto max-h-[600px] shrink-0 pb-2 sm:pb-0">
-            {productImages.map((img, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => setSelectedImageIndex(idx)}
-                className={`w-16 h-20 sm:w-20 sm:h-24 rounded-lg overflow-hidden border-2 transition-all shrink-0 bg-stone-100 ${
-                  selectedImageIndex === idx
-                    ? 'border-[#832729] ring-2 ring-[#832729]/20'
-                    : 'border-stone-200 hover:border-stone-400'
+        {/* Left: Product Image Gallery + External Shopping Options */}
+        <div className="space-y-6">
+          <div className="flex flex-col-reverse sm:flex-row gap-4">
+            {/* Thumbnail Strip */}
+            <div className="flex sm:flex-col gap-3 overflow-x-auto sm:overflow-y-auto max-h-[600px] shrink-0 pb-2 sm:pb-0">
+              {productImages.map((img, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setSelectedImageIndex(idx)}
+                  className={`w-16 h-20 sm:w-20 sm:h-24 rounded-lg overflow-hidden border-2 transition-all shrink-0 bg-stone-100 ${
+                    selectedImageIndex === idx
+                      ? 'border-[#832729] ring-2 ring-[#832729]/20'
+                      : 'border-stone-200 hover:border-stone-400'
+                  }`}
+                >
+                  <img
+                    src={img.resolvedUrl}
+                    alt={img.altText || `${product.name} angle ${idx + 1}`}
+                    onError={handleImageError}
+                    className="w-full h-full object-cover object-top"
+                  />
+                </button>
+              ))}
+            </div>
+
+            {/* Main Focused Image with Optional Zoom */}
+            <div
+              className="flex-1 aspect-[3/4] bg-stone-100 rounded-2xl overflow-hidden relative shadow-lg cursor-crosshair"
+              onMouseEnter={() => setIsZoomed(true)}
+              onMouseLeave={() => setIsZoomed(false)}
+              onMouseMove={handleMouseMove}
+            >
+              <img
+                src={focusedImage.resolvedUrl}
+                alt={product.name}
+                onError={handleImageError}
+                className={`w-full h-full object-cover object-top transition-transform duration-200 ${
+                  isZoomed ? 'scale-150' : 'scale-100'
                 }`}
-              >
-                <img
-                  src={img.resolvedUrl}
-                  alt={img.altText || `${product.name} angle ${idx + 1}`}
-                  onError={handleImageError}
-                  className="w-full h-full object-cover object-top"
-                />
-              </button>
-            ))}
+                style={
+                  isZoomed
+                    ? {
+                        transformOrigin: `${zoomPos.x}% ${zoomPos.y}%`
+                      }
+                    : undefined
+                }
+              />
+              {hasDiscount && (
+                <span className="absolute top-4 left-4 bg-[#832729] text-white text-xs font-bold px-3 py-1 rounded shadow-md tracking-wider">
+                  {discountPercent}% OFF
+                </span>
+              )}
+              <span className="absolute bottom-3 right-3 text-[10px] bg-black/60 text-white px-2 py-0.5 rounded-full backdrop-blur-xs hidden sm:block">
+                Hover to Zoom
+              </span>
+            </div>
           </div>
 
-          {/* Main Focused Image with Optional Zoom */}
-          <div
-            className="flex-1 aspect-[3/4] bg-stone-100 rounded-2xl overflow-hidden relative shadow-lg cursor-crosshair"
-            onMouseEnter={() => setIsZoomed(true)}
-            onMouseLeave={() => setIsZoomed(false)}
-            onMouseMove={handleMouseMove}
-          >
-            <img
-              src={focusedImage.resolvedUrl}
-              alt={product.name}
-              onError={handleImageError}
-              className={`w-full h-full object-cover object-top transition-transform duration-200 ${
-                isZoomed ? 'scale-150' : 'scale-100'
-              }`}
-              style={
-                isZoomed
-                  ? {
-                      transformOrigin: `${zoomPos.x}% ${zoomPos.y}%`
-                    }
-                  : undefined
-              }
-            />
-            {hasDiscount && (
-              <span className="absolute top-4 left-4 bg-[#832729] text-white text-xs font-bold px-3 py-1 rounded shadow-md tracking-wider">
-                {discountPercent}% OFF
-              </span>
-            )}
-            <span className="absolute bottom-3 right-3 text-[10px] bg-black/60 text-white px-2 py-0.5 rounded-full backdrop-blur-xs hidden sm:block">
-              Hover to Zoom
-            </span>
-          </div>
+          <ExternalShoppingOptions
+            links={product.externalShoppingLinks}
+            productName={product.name}
+          />
         </div>
 
         {/* Right: Product Details & Variant Selectors */}

@@ -7,12 +7,18 @@ import {
   getProductsBatch,
   createProduct,
   updateProduct,
-  deleteProduct
+  deleteProduct,
+  fetchExternalMetadataController
 } from '../controllers/productController.js';
 import { protectAdmin } from '../middleware/auth.js';
 import { upload } from '../middleware/upload.js';
 
 const router = express.Router();
+
+const productUpload = upload.fields([
+  { name: 'images', maxCount: 8 },
+  { name: 'externalImages', maxCount: 20 }
+]);
 
 router.get('/', getProducts);
 router.get('/filters', getFilterMetadata);
@@ -21,9 +27,10 @@ router.post('/batch', getProductsBatch);
 router.get('/:idOrSlug/recommendations', getProductRecommendations);
 router.get('/:idOrSlug', getProductByIdOrSlug);
 
-// Admin product management (supports multiple image upload)
-router.post('/', protectAdmin, upload.array('images', 8), createProduct);
-router.put('/:id', protectAdmin, upload.array('images', 8), updateProduct);
+// Admin external marketplace metadata lookup & product management
+router.post('/external-metadata', protectAdmin, fetchExternalMetadataController);
+router.post('/', protectAdmin, productUpload, createProduct);
+router.put('/:id', protectAdmin, productUpload, updateProduct);
 router.delete('/:id', protectAdmin, deleteProduct);
 
 export default router;

@@ -9,6 +9,7 @@ import Coupon from '../models/Coupon.js';
 import Cart from '../models/Cart.js';
 import { getRazorpayInstance, verifyRazorpaySignature } from '../config/razorpay.js';
 import { getIO } from '../sockets/socketHandler.js';
+import { verifyOrderTrackingToken } from '../utils/orderTrackingToken.js';
 import PDFDocument from 'pdfkit';
 import {
   sendOrderConfirmationEmail,
@@ -438,6 +439,30 @@ export const verifyPayment = async (req, res, next) => {
   }
 };
 
+const formatTrackedOrderProjection = (order) => ({
+  _id: order._id,
+  orderNumber: order.orderNumber,
+  createdAt: order.createdAt,
+  orderStatus: order.orderStatus,
+  statusHistory: order.statusHistory,
+  trackingNumber: order.trackingNumber,
+  paymentMethod: order.paymentMethod,
+  paymentStatus: order.paymentInfo?.status,
+  customerInfo: {
+    name: order.customerInfo?.name,
+    phone: order.customerInfo?.phone ? `******${order.customerInfo.phone.slice(-4)}` : ''
+  },
+  shippingAddress: {
+    fullName: order.shippingAddress?.fullName,
+    city: order.shippingAddress?.city,
+    state: order.shippingAddress?.state,
+    pincode: order.shippingAddress?.pincode,
+    addressSource: order.shippingAddress?.addressSource
+  },
+  items: order.items,
+  pricing: order.pricing
+});
+
 // @desc    Track order without customer login (Order Number + Registered Mobile)
 // @route   POST /api/orders/track
 // @access  Public
@@ -489,30 +514,53 @@ export const trackOrder = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      order: {
-        _id: order._id,
-        orderNumber: order.orderNumber,
-        createdAt: order.createdAt,
-        orderStatus: order.orderStatus,
-        statusHistory: order.statusHistory,
-        trackingNumber: order.trackingNumber,
-        paymentMethod: order.paymentMethod,
-        paymentStatus: order.paymentInfo?.status,
-        customerInfo: {
-          name: order.customerInfo?.name,
-          phone: order.customerInfo?.phone ? `******${order.customerInfo.phone.slice(-4)}` : '',
-          email: order.customerInfo?.email
-        },
-        shippingAddress: {
-          fullName: order.shippingAddress?.fullName,
-          city: order.shippingAddress?.city,
-          state: order.shippingAddress?.state,
-          pincode: order.shippingAddress?.pincode,
-          addressSource: order.shippingAddress?.addressSource
-        },
-        items: order.items,
-        pricing: order.pricing
-      }
+      order: formatTrackedOrderProjection(order)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Track order via direct signed email link or authenticated owner
+// @route   GET /api/orders/track/:id
+// @access  Public with valid signed token, or authenticated order owner
+export const trackOrderById = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+      return res.status(400).json({
+        success: false,
+        requiresVerification: true,
+        message: 'Invalid order tracking reference.'
+      });
+    }
+
+    const order = await Order.findById(id);
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: 'Order not found.'
+      });
+    }
+
+    const hasValidToken = verifyOrderTrackingToken(order, token);
+    const isOrderOwner = Boolean(
+      req.user && order.user && order.user.toString() === req.user._id.toString()
+    );
+
+    if (!hasValidToken && !isOrderOwner) {
+      return res.status(403).json({
+        success: false,
+        requiresVerification: true,
+        message: 'Verification required. Please enter your Order Number and registered mobile number to track this order.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      order: formatTrackedOrderProjection(order)
     });
   } catch (error) {
     next(error);
@@ -806,8 +854,10 @@ export const generateOrderInvoice = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Order not found' });
     }
 
-    // Permission check
-    if (req.user && order.user.toString() !== req.user._id.toString()) {
+    // Permission check (owner, admin, or valid signed email tracking token)
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const hasValidToken = verifyOrderTrackingToken(order, token);
+    if (!hasValidToken && req.user && order.user && order.user.toString() !== req.user._id.toString()) {
       return res.status(403).json({ success: false, message: 'Unauthorized' });
     }
 

@@ -3,6 +3,7 @@ import EmailLog from '../models/EmailLog.js';
 import { uploadToCloudinary } from '../config/cloudinary.js';
 import { broadcastEvent } from '../sockets/socketHandler.js';
 import { sendEmail, verifySmtpConnection } from '../services/emailService.js';
+import { getFrontendUrl } from '../config/urls.js';
 
 // @desc    Get public store settings (Shop info, policies, delivery rules, theme)
 // @route   GET /api/settings
@@ -22,8 +23,16 @@ export const getStoreSettings = async (req, res, next) => {
       });
     }
 
+    let frontendUrl = null;
+    try {
+      frontendUrl = getFrontendUrl();
+    } catch {
+      frontendUrl = null;
+    }
+
     res.json({
       success: true,
+      frontendUrl,
       settings
     });
   } catch (error) {

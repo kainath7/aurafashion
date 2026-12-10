@@ -14,6 +14,26 @@ import StoreSettings from '../src/models/StoreSettings.js';
 import Coupon from '../src/models/Coupon.js';
 import EmailLog from '../src/models/EmailLog.js';
 import Order from '../src/models/Order.js';
+import {
+  detectMarketplaceFromUrl,
+  fetchExternalProductMetadata,
+  FETCH_IMAGE_FAILURE_MESSAGE
+} from '../src/services/externalMarketplaceService.js';
+import {
+  assertNoLocalhostInProductionEmail,
+  getFrontendUrl
+} from '../src/config/urls.js';
+import { generateOrderTrackingToken } from '../src/utils/orderTrackingToken.js';
+import {
+  orderConfirmationTemplate,
+  paymentConfirmationTemplate,
+  orderStatusUpdateTemplate,
+  orderCancelledTemplate,
+  refundProcessedTemplate,
+  welcomeEmailTemplate,
+  passwordResetTemplate
+} from '../src/services/emailTemplates.js';
+import { isAllowedOrigin } from '../src/config/cors.js';
 import crypto from 'crypto';
 
 let mongoServer;
@@ -825,5 +845,381 @@ describe('Aura Fashion E-Commerce Backend Test Suite', () => {
     assert.equal(emptyBatchRes.status, 200);
     assert.equal(emptyBatchRes.body.success, true);
     assert.equal(emptyBatchRes.body.products.length, 0);
+  });
+
+  test('27. External Shopping Links - Product Creation, Validation, Image Upload & Update', async () => {
+    // 27a: Existing product created without externalShoppingLinks works normally with empty array
+    const existingRes = await request.get(`/api/products/${productId}`);
+    assert.equal(existingRes.status, 200);
+    assert.ok(Array.isArray(existingRes.body.product.externalShoppingLinks));
+    assert.equal(existingRes.body.product.externalShoppingLinks.length, 0);
+
+    // 27b: Reject invalid external URL (e.g. javascript: XSS or malformed URL)
+    const invalidUrlRes = await request
+      .post('/api/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Invalid Link Garment',
+        description: 'Should fail validation',
+        category: categoryId,
+        basePrice: 1499,
+        externalShoppingLinks: [
+          {
+            marketplace: 'Amazon',
+            productUrl: 'javascript:alert(1)',
+            enabled: true
+          }
+        ]
+      });
+    assert.equal(invalidUrlRes.status, 400);
+    assert.equal(invalidUrlRes.body.success, false);
+
+    // 27c: Create product with multiple external links AND manually uploaded marketplace image via multipart
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const linksPayload = [
+      {
+        marketplace: 'Amazon',
+        productUrl: 'https://www.amazon.in/dp/B0TEST1234',
+        productTitle: 'Aura Embroidered Kurti on Amazon',
+        customLabel: 'Shop on Amazon',
+        enabled: true,
+        uploadImageIndex: 0
+      },
+      {
+        marketplace: 'Meesho',
+        productUrl: 'https://www.meesho.com/aura-kurti/p/12345',
+        productTitle: 'Aura Kurti Meesho Edition',
+        customLabel: 'Buy on Meesho',
+        productImage: 'https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?auto=format&fit=crop&w=400&q=80',
+        enabled: false
+      }
+    ];
+
+    const createExtRes = await request
+      .post('/api/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .field('name', 'Aura Festive Silk Kurta Set')
+      .field('description', 'Silk kurta set available on Aura Fashion and partner marketplaces.')
+      .field('category', categoryId)
+      .field('basePrice', '3499')
+      .field('externalShoppingLinks', JSON.stringify(linksPayload))
+      .attach('externalImages', tinyPng, 'amazon-thumb.png');
+
+    assert.equal(createExtRes.status, 201);
+    assert.equal(createExtRes.body.success, true);
+    const createdProd = createExtRes.body.product;
+    assert.equal(createdProd.externalShoppingLinks.length, 2);
+    assert.equal(createdProd.externalShoppingLinks[0].marketplace, 'Amazon');
+    assert.equal(createdProd.externalShoppingLinks[0].productUrl, 'https://www.amazon.in/dp/B0TEST1234');
+    assert.ok(createdProd.externalShoppingLinks[0].productImage.includes('/uploads/') || createdProd.externalShoppingLinks[0].productImage.startsWith('https://'));
+    assert.equal(createdProd.externalShoppingLinks[0].enabled, true);
+    assert.equal(createdProd.externalShoppingLinks[1].marketplace, 'Meesho');
+    assert.equal(createdProd.externalShoppingLinks[1].enabled, false);
+
+    // 27d: Updating product without sending externalShoppingLinks preserves existing links
+    const partialUpdateRes = await request
+      .put(`/api/products/${createdProd._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ fabric: 'Pure Mulberry Silk' });
+    assert.equal(partialUpdateRes.status, 200);
+    assert.equal(partialUpdateRes.body.product.fabric, 'Pure Mulberry Silk');
+    assert.equal(partialUpdateRes.body.product.externalShoppingLinks.length, 2);
+
+    // 27e: Admin edits/toggles/deletes external shopping links
+    const updatedLinksPayload = [
+      {
+        _id: createdProd.externalShoppingLinks[0]._id,
+        marketplace: 'Amazon',
+        productUrl: 'https://www.amazon.in/dp/B0TEST1234',
+        productTitle: 'Updated Amazon Title',
+        productImage: createdProd.externalShoppingLinks[0].productImage,
+        productImagePublicId: createdProd.externalShoppingLinks[0].productImagePublicId,
+        customLabel: 'View on Amazon',
+        enabled: true
+      },
+      {
+        marketplace: 'Flipkart',
+        productUrl: 'https://www.flipkart.com/aura-silk-kurta/p/itm123',
+        customLabel: 'View on Flipkart',
+        enabled: true
+      }
+    ];
+    const editExtRes = await request
+      .put(`/api/products/${createdProd._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ externalShoppingLinks: updatedLinksPayload });
+
+    assert.equal(editExtRes.status, 200);
+    assert.equal(editExtRes.body.product.externalShoppingLinks.length, 2);
+    assert.equal(editExtRes.body.product.externalShoppingLinks[0].productTitle, 'Updated Amazon Title');
+    assert.equal(editExtRes.body.product.externalShoppingLinks[1].marketplace, 'Flipkart');
+    assert.equal(editExtRes.body.product.externalShoppingLinks[1].productImage, '');
+
+    // 27f: Clean up created test product (and verify delete cleans up external uploaded files)
+    const deleteExtProdRes = await request
+      .delete(`/api/products/${createdProd._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(deleteExtProdRes.status, 200);
+    assert.equal(deleteExtProdRes.body.success, true);
+  });
+
+  test('28. External Marketplace Metadata Service & SSRF Protection', async () => {
+    // 28a: Marketplace detection
+    assert.equal(detectMarketplaceFromUrl('https://www.amazon.in/dp/B0ABC12345'), 'Amazon');
+    assert.equal(detectMarketplaceFromUrl('https://www.meesho.com/saree/p/xyz'), 'Meesho');
+    assert.equal(detectMarketplaceFromUrl('https://www.flipkart.com/item/p/123?pid=XYZ'), 'Flipkart');
+    assert.equal(detectMarketplaceFromUrl('https://www.myntra.com/kurtas/aura/123/buy'), 'Myntra');
+    assert.equal(detectMarketplaceFromUrl('https://boutique.example.com/dress'), 'Custom Store');
+
+    // 28b: Endpoint auth and SSRF rejection for private/localhost targets
+    const unauthRes = await request
+      .post('/api/products/external-metadata')
+      .send({ productUrl: 'https://example.com/product' });
+    assert.equal(unauthRes.status, 401);
+
+    const ssrfLocalRes = await request
+      .post('/api/products/external-metadata')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ productUrl: 'http://127.0.0.1:5000/api/health' });
+    assert.equal(ssrfLocalRes.status, 400);
+    assert.equal(ssrfLocalRes.body.success, false);
+
+    // 28c: Public OpenGraph extraction succeeds with valid image & title
+    const publicDns = async () => [{ address: '93.184.216.34', family: 4 }];
+    const ogHtmlFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/html; charset=utf-8' },
+      text: async () => `
+        <html>
+          <head>
+            <meta property="og:title" content="Silk Festive Anarkali &amp; Dupatta" />
+            <meta property="og:image" content="https://cdn.example.com/images/anarkali.jpg" />
+          </head>
+        </html>
+      `
+    });
+    const ogResult = await fetchExternalProductMetadata(
+      { productUrl: 'https://store.example.com/products/anarkali' },
+      { fetchImpl: ogHtmlFetch, dnsLookup: publicDns }
+    );
+    assert.equal(ogResult.imageFetched, true);
+    assert.equal(ogResult.marketplace, 'Custom Store');
+    assert.equal(ogResult.productTitle, 'Silk Festive Anarkali & Dupatta');
+    assert.equal(ogResult.productImage, 'https://cdn.example.com/images/anarkali.jpg');
+
+    // 28d: Bot-blocked marketplace response gracefully falls back without scraping/bypass
+    const botBlockedFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/html' },
+      text: async () => '<html><title>Robot Check</title><body>Enter the characters you see below</body></html>'
+    });
+    const blockedResult = await fetchExternalProductMetadata(
+      { productUrl: 'https://www.amazon.in/dp/B0BLOCKED1' },
+      { fetchImpl: botBlockedFetch, dnsLookup: publicDns }
+    );
+    assert.equal(blockedResult.imageFetched, false);
+    assert.equal(blockedResult.marketplace, 'Amazon');
+    assert.equal(blockedResult.productImage, '');
+    assert.equal(blockedResult.productTitle, '');
+    assert.equal(blockedResult.message, FETCH_IMAGE_FAILURE_MESSAGE);
+
+    // 28e: Official Amazon PA-API 5.0 & Flipkart Affiliate API priority retrieval when configured
+    const prevEnv = {
+      AMAZON_PAAPI_ACCESS_KEY: process.env.AMAZON_PAAPI_ACCESS_KEY,
+      AMAZON_PAAPI_SECRET_KEY: process.env.AMAZON_PAAPI_SECRET_KEY,
+      AMAZON_PAAPI_PARTNER_TAG: process.env.AMAZON_PAAPI_PARTNER_TAG,
+      FLIPKART_AFFILIATE_ID: process.env.FLIPKART_AFFILIATE_ID,
+      FLIPKART_AFFILIATE_TOKEN: process.env.FLIPKART_AFFILIATE_TOKEN
+    };
+    try {
+      process.env.AMAZON_PAAPI_ACCESS_KEY = 'TEST_KEY';
+      process.env.AMAZON_PAAPI_SECRET_KEY = 'TEST_SECRET';
+      process.env.AMAZON_PAAPI_PARTNER_TAG = 'aurafashion-21';
+
+      const amazonApiFetch = async (url, init) => {
+        assert.ok(url.includes('/paapi5/getitems'));
+        assert.ok(init.headers.Authorization.startsWith('AWS4-HMAC-SHA256'));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ItemsResult: {
+              Items: [
+                {
+                  ItemInfo: { Title: { DisplayValue: 'Aura Official Amazon Silk Kurti' } },
+                  Images: { Primary: { Large: { URL: 'https://m.media-amazon.com/images/I/test.jpg' } } }
+                }
+              ]
+            }
+          })
+        };
+      };
+
+      const amazonApiRes = await fetchExternalProductMetadata(
+        { productUrl: 'https://www.amazon.in/dp/B0OFFICIA1' },
+        { fetchImpl: amazonApiFetch, dnsLookup: publicDns }
+      );
+      assert.equal(amazonApiRes.imageFetched, true);
+      assert.equal(amazonApiRes.source, 'OFFICIAL_API');
+      assert.equal(amazonApiRes.productTitle, 'Aura Official Amazon Silk Kurti');
+      assert.equal(amazonApiRes.productImage, 'https://m.media-amazon.com/images/I/test.jpg');
+
+      process.env.FLIPKART_AFFILIATE_ID = 'fk_aff_id';
+      process.env.FLIPKART_AFFILIATE_TOKEN = 'fk_aff_token';
+      const flipkartApiFetch = async (url, init) => {
+        assert.ok(url.includes('affiliate-api.flipkart.net/affiliate/1.0/product.json?id=FKITEM123'));
+        assert.equal(init.headers['Fk-Affiliate-Id'], 'fk_aff_id');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            productBaseInfoV1: {
+              title: 'Aura Official Flipkart Dress',
+              imageUrls: { '800x800': 'https://rukminim2.flixcart.com/image/test.jpg' }
+            }
+          })
+        };
+      };
+
+      const flipkartApiRes = await fetchExternalProductMetadata(
+        { productUrl: 'https://www.flipkart.com/aura-dress/p/itm?pid=FKITEM123' },
+        { fetchImpl: flipkartApiFetch, dnsLookup: publicDns }
+      );
+      assert.equal(flipkartApiRes.imageFetched, true);
+      assert.equal(flipkartApiRes.source, 'OFFICIAL_AFFILIATE_API');
+      assert.equal(flipkartApiRes.productTitle, 'Aura Official Flipkart Dress');
+      assert.equal(flipkartApiRes.productImage, 'https://rukminim2.flixcart.com/image/test.jpg');
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  test('29. Production Email URL Validation, Live Tracking Link & Logo Verification', async () => {
+    const sampleOrder = await Order.findById(orderId);
+    assert.ok(sampleOrder);
+
+    const prevEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      FRONTEND_URL: process.env.FRONTEND_URL,
+      CLIENT_URL: process.env.CLIENT_URL,
+      ADMIN_FRONTEND_URL: process.env.ADMIN_FRONTEND_URL,
+      ADMIN_URL: process.env.ADMIN_URL
+    };
+
+    try {
+      // 29a: Production blocks missing or localhost FRONTEND_URL
+      process.env.NODE_ENV = 'production';
+      delete process.env.FRONTEND_URL;
+      delete process.env.CLIENT_URL;
+      assert.throws(() => getFrontendUrl(), /FRONTEND_URL/);
+
+      process.env.FRONTEND_URL = 'http://localhost:5173';
+      assert.throws(() => getFrontendUrl(), /FRONTEND_URL/);
+
+      process.env.FRONTEND_URL = 'http://127.0.0.1:5173';
+      assert.throws(() => getFrontendUrl(), /FRONTEND_URL/);
+
+      assert.throws(
+        () => assertNoLocalhostInProductionEmail({ html: '<a href="http://localhost:5173/orders">Track</a>' }),
+        /localhost/
+      );
+
+      // 29b: Live production HTTPS domain generates valid tracking & logo URLs with zero localhost
+      const liveDomain = 'https://shop.aurafashion-live.example';
+      process.env.FRONTEND_URL = liveDomain;
+
+      const confirmEmail = orderConfirmationTemplate({ order: sampleOrder });
+      const expectedToken = generateOrderTrackingToken(sampleOrder);
+      const expectedTrackingUrl = `${liveDomain}/track-order/${sampleOrder._id}?token=${expectedToken}`;
+
+      assert.ok(confirmEmail.html.includes('TRACK YOUR ORDER'));
+      assert.ok(confirmEmail.html.includes(`href="${expectedTrackingUrl}"`));
+      assert.ok(confirmEmail.html.includes(`src="${liveDomain}/logo-white.png"`));
+      assert.ok(confirmEmail.html.includes('alt="AURA FASHION"'));
+      assert.ok(confirmEmail.text.includes(expectedTrackingUrl));
+      assert.ok(!confirmEmail.html.includes('localhost'));
+      assert.ok(!confirmEmail.text.includes('localhost'));
+
+      // 29c: Verify all other customer templates use live domain and zero localhost
+      const otherEmails = [
+        welcomeEmailTemplate({ customerName: 'Priya' }),
+        paymentConfirmationTemplate({ order: sampleOrder }),
+        orderStatusUpdateTemplate({ order: sampleOrder, newStatus: 'SHIPPED', trackingNumber: 'AWB123' }),
+        orderCancelledTemplate({ order: sampleOrder, reason: 'Changed mind' }),
+        refundProcessedTemplate({ order: sampleOrder, refundAmount: 2000 }),
+        passwordResetTemplate({ customerName: 'Priya', resetUrl: `${liveDomain}/reset-password/abc` })
+      ];
+
+      for (const email of otherEmails) {
+        assert.ok(!email.html.includes('localhost'), `HTML unexpectedly contained localhost in ${email.subject}`);
+        assert.ok(!email.text.includes('localhost'), `Text unexpectedly contained localhost in ${email.subject}`);
+        assert.ok(email.html.includes(`${liveDomain}/logo-white.png`));
+      }
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  test('30. Authorized Order Tracking by ID (/api/orders/track/:id) & CORS Origin Validation', async () => {
+    const guestOrderDoc = await Order.findById(orderId);
+    assert.ok(guestOrderDoc);
+
+    // 30a: Predictable order ID alone without token or owner session must NOT expose order details
+    const unauthTrackRes = await request.get(`/api/orders/track/${guestOrderDoc._id}`);
+    assert.equal(unauthTrackRes.status, 403);
+    assert.equal(unauthTrackRes.body.success, false);
+    assert.equal(unauthTrackRes.body.order, undefined);
+
+    // 30b: Invalid tracking token rejected
+    const badTokenRes = await request.get(`/api/orders/track/${guestOrderDoc._id}?token=forgedtoken123`);
+    assert.equal(badTokenRes.status, 403);
+    assert.equal(badTokenRes.body.order, undefined);
+
+    // 30c: Valid signed tracking token returns sanitized order details
+    const validToken = generateOrderTrackingToken(guestOrderDoc);
+    const validTrackRes = await request.get(
+      `/api/orders/track/${guestOrderDoc._id}?token=${encodeURIComponent(validToken)}`
+    );
+    assert.equal(validTrackRes.status, 200);
+    assert.equal(validTrackRes.body.success, true);
+    assert.equal(validTrackRes.body.order.orderNumber, guestOrderDoc.orderNumber);
+    assert.ok(validTrackRes.body.order.customerInfo.phone.startsWith('******'));
+    assert.equal(validTrackRes.body.order.shippingAddress.houseNo, undefined);
+
+    // 30d: Authenticated customer owner can access their order tracking without query token
+    const ownedOrderDoc = await Order.findOne({ user: customerId });
+    assert.ok(ownedOrderDoc);
+    const ownerTrackRes = await request
+      .get(`/api/orders/track/${ownedOrderDoc._id}`)
+      .set('Authorization', `Bearer ${customerToken}`);
+    assert.equal(ownerTrackRes.status, 200);
+    assert.equal(ownerTrackRes.body.order.orderNumber, ownedOrderDoc.orderNumber);
+
+    // 30e: CORS recognizes FRONTEND_URL & ADMIN_FRONTEND_URL custom domains
+    const prevFrontend = process.env.FRONTEND_URL;
+    const prevAdmin = process.env.ADMIN_FRONTEND_URL;
+    try {
+      process.env.FRONTEND_URL = 'https://custom-store.aurafashion.in';
+      process.env.ADMIN_FRONTEND_URL = 'https://custom-admin.aurafashion.in';
+      assert.equal(isAllowedOrigin('https://custom-store.aurafashion.in'), true);
+      assert.equal(isAllowedOrigin('https://custom-admin.aurafashion.in'), true);
+      assert.equal(isAllowedOrigin('https://evil-attacker.example.com'), false);
+    } finally {
+      if (prevFrontend === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = prevFrontend;
+      if (prevAdmin === undefined) delete process.env.ADMIN_FRONTEND_URL;
+      else process.env.ADMIN_FRONTEND_URL = prevAdmin;
+    }
   });
 });

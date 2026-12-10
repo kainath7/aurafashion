@@ -152,8 +152,11 @@ Customer Demo Account:
    - `CLOUDINARY_CLOUD_NAME`: Cloudinary cloud name
    - `CLOUDINARY_API_KEY`: Cloudinary API key
    - `CLOUDINARY_API_SECRET`: Cloudinary API secret
-   - `CLIENT_URL`: `https://aura-fashion.vercel.app` (your customer frontend domain)
-   - `ADMIN_URL`: `https://aura-fashion-admin.vercel.app` (your admin frontend domain)
+   - `FRONTEND_URL`: Your live customer frontend HTTPS domain (e.g., `https://your-aura-store.vercel.app`) — required for production emails & order tracking links
+   - `ADMIN_FRONTEND_URL`: Your live admin frontend HTTPS domain
+   - `CLIENT_URL`: Same as `FRONTEND_URL` (CORS allowlist alias)
+   - `ADMIN_URL`: Same as `ADMIN_FRONTEND_URL` (CORS allowlist alias)
+   - `EMAIL_LOGO_URL`: *(Optional)* Public HTTPS CDN/Cloudinary URL for the white Aura Fashion email header logo (defaults to `${FRONTEND_URL}/logo-white.png`)
    - `EMAIL_HOST`: `smtp-relay.brevo.com` (or your SMTP provider host)
    - `EMAIL_PORT`: `587`
    - `EMAIL_USER`: Your SMTP login identifier

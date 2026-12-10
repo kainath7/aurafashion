@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import { Download, MessageCircle, ArrowLeft, AlertCircle, CheckCircle2 } from 'lucide-react';
 import api from '../services/api';
+import { getSocket } from '../services/socket';
 import { Order } from '../types';
 import { OrderTracker } from '../components/OrderTracker';
 import { useStoreSettings } from '../context/StoreSettingsContext';
@@ -33,20 +33,32 @@ export const OrderDetailPage: React.FC = () => {
   useEffect(() => {
     fetchOrder();
 
-    // Connect to Socket.IO for real-time order status updates
-    const socketUrl = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
-    const socket = io(socketUrl);
-
-    socket.emit('track_order', id);
-
-    socket.on('status_change', (data) => {
-      if (data.orderId === id) {
-        setOrder((prev) => (prev ? { ...prev, orderStatus: data.status, trackingNumber: data.trackingNumber } : null));
+    // Connect to shared Socket.IO singleton for real-time order status updates
+    const socket = getSocket();
+    const joinOrderRoom = () => {
+      if (id) {
+        socket.emit('track_order', id);
       }
-    });
+    };
+
+    if (socket.connected) {
+      joinOrderRoom();
+    }
+    socket.on('connect', joinOrderRoom);
+
+    const handleStatusChange = (data: any) => {
+      if (data.orderId === id) {
+        setOrder((prev) =>
+          prev ? { ...prev, orderStatus: data.status, trackingNumber: data.trackingNumber } : null
+        );
+      }
+    };
+
+    socket.on('status_change', handleStatusChange);
 
     return () => {
-      socket.disconnect();
+      socket.off('connect', joinOrderRoom);
+      socket.off('status_change', handleStatusChange);
     };
   }, [id]);
 

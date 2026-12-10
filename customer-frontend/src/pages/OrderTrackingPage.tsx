@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams, useParams } from 'react-router-dom';
 import {
   Search,
   Package,
@@ -11,14 +11,13 @@ import {
   Download,
   MessageCircle,
   Phone,
-  Hash,
-  ShieldCheck,
-  ChevronRight
+  Hash
 } from 'lucide-react';
 import api from '../services/api';
 import { Order } from '../types';
 import { useStoreSettings } from '../context/StoreSettingsContext';
 import { getImageUrl, handleImageError } from '../utils/imageUrl';
+import { getSocket } from '../services/socket';
 
 const statusSteps = [
   { key: 'PENDING', label: 'Order Placed', icon: Clock },
@@ -31,25 +30,18 @@ const statusSteps = [
 ];
 
 export const OrderTrackingPage: React.FC = () => {
+  const { id: routeOrderId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const { settings } = useStoreSettings();
 
+  const trackingToken = searchParams.get('token') || '';
   const [orderNumber, setOrderNumber] = useState(searchParams.get('orderNumber') || '');
   const [phone, setPhone] = useState(searchParams.get('phone') || '');
   const [loading, setLoading] = useState(false);
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState('');
 
-  // Auto-track if URL params are supplied
-  useEffect(() => {
-    const qOrderNumber = searchParams.get('orderNumber');
-    const qPhone = searchParams.get('phone');
-    if (qOrderNumber && qPhone) {
-      handleTrack(qOrderNumber, qPhone);
-    }
-  }, [searchParams]);
-
-  const handleTrack = async (numToSearch = orderNumber, phoneToSearch = phone) => {
+  const handleTrack = useCallback(async (numToSearch: string, phoneToSearch: string) => {
     setError('');
     const cleanNum = numToSearch.trim();
     const cleanPhone = phoneToSearch.replace(/\D/g, '').slice(-10);
@@ -87,7 +79,86 @@ export const OrderTrackingPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  // Auto-load order when accessed via direct email tracking link (/track-order/:id?token=...)
+  useEffect(() => {
+    let isMounted = true;
+    const loadByRouteId = async () => {
+      if (!routeOrderId) return;
+      setLoading(true);
+      setError('');
+      try {
+        const query = trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : '';
+        const res = await api.get(`/orders/track/${routeOrderId}${query}`);
+        if (isMounted && res.data?.success && res.data?.order) {
+          setOrder(res.data.order);
+          setOrderNumber(res.data.order.orderNumber || '');
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          setOrder(null);
+          setError(
+            err.response?.data?.message ||
+              'Verification required. Please enter your Order Number and registered mobile number to track this order.'
+          );
+        }
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    };
+
+    if (routeOrderId) {
+      loadByRouteId();
+    } else {
+      const qOrderNumber = searchParams.get('orderNumber');
+      const qPhone = searchParams.get('phone');
+      if (qOrderNumber && qPhone) {
+        handleTrack(qOrderNumber, qPhone);
+      }
+    }
+
+    return () => {
+      isMounted = false;
+    };
+  }, [routeOrderId, trackingToken, searchParams, handleTrack]);
+
+  // Real-time Socket.IO status updates for currently displayed tracked order
+  useEffect(() => {
+    const trackedId = order?._id;
+    if (!trackedId) return;
+
+    const socket = getSocket();
+    const joinOrderRoom = () => {
+      socket.emit('track_order', trackedId);
+    };
+
+    if (socket.connected) {
+      joinOrderRoom();
+    }
+    socket.on('connect', joinOrderRoom);
+
+    const handleStatusChange = (data: any) => {
+      if (data?.orderId === trackedId) {
+        setOrder((prev) =>
+          prev
+            ? {
+                ...prev,
+                orderStatus: data.status,
+                trackingNumber: data.trackingNumber || prev.trackingNumber
+              }
+            : null
+        );
+      }
+    };
+
+    socket.on('status_change', handleStatusChange);
+
+    return () => {
+      socket.off('connect', joinOrderRoom);
+      socket.off('status_change', handleStatusChange);
+    };
+  }, [order?._id]);
 
   const getStepStatusIndex = (currentStatus: string) => {
     return statusSteps.findIndex((s) => s.key === currentStatus);
@@ -121,7 +192,7 @@ export const OrderTrackingPage: React.FC = () => {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            handleTrack();
+            handleTrack(orderNumber, phone);
           }}
           className="space-y-4"
         >
@@ -344,10 +415,15 @@ export const OrderTrackingPage: React.FC = () => {
                   )}
                 </div>
                 <p className="font-bold text-stone-800">{order.shippingAddress?.fullName}</p>
-                <p className="text-stone-600">
-                  {order.shippingAddress?.houseNo}, {order.shippingAddress?.street}
-                  {order.shippingAddress?.area ? `, ${order.shippingAddress.area}` : ''}
-                </p>
+                {[order.shippingAddress?.houseNo, order.shippingAddress?.street, order.shippingAddress?.area]
+                  .filter(Boolean)
+                  .join(', ') && (
+                  <p className="text-stone-600">
+                    {[order.shippingAddress?.houseNo, order.shippingAddress?.street, order.shippingAddress?.area]
+                      .filter(Boolean)
+                      .join(', ')}
+                  </p>
+                )}
                 {order.shippingAddress?.landmark && (
                   <p className="text-stone-400 text-[11px]">Landmark: {order.shippingAddress.landmark}</p>
                 )}
@@ -355,7 +431,11 @@ export const OrderTrackingPage: React.FC = () => {
                   {order.shippingAddress?.city}, {order.shippingAddress?.state} -{' '}
                   <span className="font-mono font-semibold">{order.shippingAddress?.pincode}</span>
                 </p>
-                <p className="text-stone-500 pt-1 font-medium">Contact: {order.shippingAddress?.phone}</p>
+                {(order.shippingAddress?.phone || order.customerInfo?.phone) && (
+                  <p className="text-stone-500 pt-1 font-medium">
+                    Contact: {order.shippingAddress?.phone || order.customerInfo?.phone}
+                  </p>
+                )}
               </div>
 
               {/* Price Breakdown */}
@@ -390,7 +470,9 @@ export const OrderTrackingPage: React.FC = () => {
               {/* Actions */}
               <div className="space-y-2">
                 <a
-                  href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/orders/${order._id}/invoice`}
+                  href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/orders/${order._id}/invoice${
+                    trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''
+                  }`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full py-3 bg-stone-900 text-white rounded-xl text-xs font-bold uppercase tracking-wider hover:bg-stone-800 transition-colors flex items-center justify-center gap-2"

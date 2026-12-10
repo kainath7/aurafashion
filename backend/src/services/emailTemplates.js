@@ -1,4 +1,7 @@
 // Reusable email templates for Aura Fashion Clothing E-Commerce
+import { getAdminFrontendUrl, getEmailLogoUrl, getFrontendUrl } from '../config/urls.js';
+import { buildOrderTrackingUrl } from '../utils/orderTrackingToken.js';
+
 const BRAND_COLOR = '#832729'; // Deep Wine / Royal Crimson
 const ACCENT_GOLD = '#D4AF37'; // Gold
 const BG_LIGHT = '#FAF9F6'; // Warm Cream
@@ -7,7 +10,16 @@ const SHOP_EMAIL = 'shoppe.aurafashion@gmail.com';
 const SHOP_LOCATION = 'Bengaluru, Karnataka, India';
 
 // Base layout wrapper with luxury styling
-const baseLayout = ({ title, preheader = '', content, clientUrl = 'http://localhost:5173' }) => {
+const baseLayout = ({ title, preheader = '', content, logoUrl }) => {
+  let resolvedLogoUrl = logoUrl || null;
+  if (!resolvedLogoUrl) {
+    try {
+      resolvedLogoUrl = getEmailLogoUrl();
+    } catch {
+      resolvedLogoUrl = null;
+    }
+  }
+
   return `
 <!DOCTYPE html>
 <html lang="en">
@@ -44,7 +56,11 @@ const baseLayout = ({ title, preheader = '', content, clientUrl = 'http://localh
               <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
                 <tr>
                   <td align="center">
-                    <img src="${clientUrl}/logo-white.png" alt="AURA FASHION" style="max-height: 48px; width: auto; max-width: 180px; display: block; margin: 0 auto 6px auto; border: 0;" />
+                    ${
+                      resolvedLogoUrl
+                        ? `<img src="${resolvedLogoUrl}" alt="AURA FASHION" width="144" height="88" style="display: block; width: 144px; max-width: 100%; height: auto; margin: 0 auto 8px auto; border: 0; color: #ffffff; font-family: Georgia, serif; font-size: 24px; font-weight: bold; letter-spacing: 5px; line-height: 36px; text-align: center;" />`
+                        : `<div style="font-family: Georgia, serif; font-size: 26px; font-weight: bold; letter-spacing: 6px; color: #ffffff; margin: 0 auto 8px auto;">AURA FASHION</div>`
+                    }
                     <span style="font-size: 10px; font-weight: 600; letter-spacing: 3px; color: ${ACCENT_GOLD}; text-transform: uppercase; margin-top: 4px; display: block;">
                       Bengaluru &bull; Curated Elegance
                     </span>
@@ -195,7 +211,10 @@ const renderAddressCard = (addr = {}) => {
 };
 
 // 1. WELCOME EMAIL
-export const welcomeEmailTemplate = ({ customerName, clientUrl = 'http://localhost:5173' }) => {
+export const welcomeEmailTemplate = ({ customerName, clientUrl, logoUrl }) => {
+  const resolvedClientUrl = (clientUrl || getFrontendUrl()).replace(/\/+$/, '');
+  const resolvedLogoUrl = logoUrl || getEmailLogoUrl(resolvedClientUrl);
+
   const content = `
     <h2 style="font-family: Georgia, serif; font-size: 22px; color: #1c1917; margin: 0 0 12px 0;">
       Welcome to Aura Fashion, ${customerName}!
@@ -211,7 +230,7 @@ export const welcomeEmailTemplate = ({ customerName, clientUrl = 'http://localho
     </div>
 
     <div style="text-align: center; margin: 30px 0 10px 0;">
-      <a href="${clientUrl}/shop" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 14px 32px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; box-shadow: 0 4px 12px rgba(131, 39, 41, 0.25);">
+      <a href="${resolvedClientUrl}/shop" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 14px 32px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; box-shadow: 0 4px 12px rgba(131, 39, 41, 0.25); text-decoration: none;">
         Explore Collections
       </a>
     </div>
@@ -219,13 +238,17 @@ export const welcomeEmailTemplate = ({ customerName, clientUrl = 'http://localho
 
   return {
     subject: 'Welcome to Aura Fashion | Curated Luxury Apparel',
-    html: baseLayout({ title: 'Welcome to Aura Fashion', preheader: 'Welcome to Aura Fashion! Enjoy 10% off your first order.', content, clientUrl }),
-    text: `Welcome to Aura Fashion, ${customerName}!\n\nThank you for joining our community. Use code AURA10 at checkout to enjoy 10% off on your first order.\n\nShop collections: ${clientUrl}/shop\n\nCustomer Support: ${SHOP_PHONE} | ${SHOP_EMAIL}`
+    html: baseLayout({ title: 'Welcome to Aura Fashion', preheader: 'Welcome to Aura Fashion! Enjoy 10% off your first order.', content, logoUrl: resolvedLogoUrl }),
+    text: `Welcome to Aura Fashion, ${customerName}!\n\nThank you for joining our community. Use code AURA10 at checkout to enjoy 10% off on your first order.\n\nShop collections: ${resolvedClientUrl}/shop\n\nCustomer Support: ${SHOP_PHONE} | ${SHOP_EMAIL}`
   };
 };
 
 // 2. ORDER CONFIRMATION / PLACED EMAIL
-export const orderConfirmationTemplate = ({ order, clientUrl = 'http://localhost:5173' }) => {
+export const orderConfirmationTemplate = ({ order, clientUrl, logoUrl }) => {
+  const resolvedClientUrl = (clientUrl || getFrontendUrl()).replace(/\/+$/, '');
+  const resolvedLogoUrl = logoUrl || getEmailLogoUrl(resolvedClientUrl);
+  const trackingUrl = buildOrderTrackingUrl(order, resolvedClientUrl);
+
   const content = `
     <div style="text-align: center; margin-bottom: 24px;">
       <span style="display: inline-block; background: #fef3c7; color: #92400e; padding: 4px 12px; border-radius: 20px; font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">
@@ -248,21 +271,25 @@ export const orderConfirmationTemplate = ({ order, clientUrl = 'http://localhost
     ${renderAddressCard(order.shippingAddress)}
 
     <div style="text-align: center; margin: 32px 0 10px 0;">
-      <a href="${clientUrl}/orders" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
-        Track Your Order
+      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 14px 30px; font-size: 13px; font-weight: bold; letter-spacing: 1.5px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
+        TRACK YOUR ORDER
       </a>
     </div>
   `;
 
   return {
     subject: `Order Confirmed: #${order.orderNumber} - Aura Fashion`,
-    html: baseLayout({ title: `Order Confirmation #${order.orderNumber}`, preheader: `Your Aura Fashion order #${order.orderNumber} has been placed successfully.`, content, clientUrl }),
-    text: `Order Confirmed: #${order.orderNumber}\n\nThank you, ${order.customerInfo?.name}!\nTotal: ${formatCurrency(order.pricing?.grandTotal)}\nTrack your order at: ${clientUrl}/orders\n\nCustomer Support: ${SHOP_PHONE}`
+    html: baseLayout({ title: `Order Confirmation #${order.orderNumber}`, preheader: `Your Aura Fashion order #${order.orderNumber} has been placed successfully.`, content, logoUrl: resolvedLogoUrl }),
+    text: `Order Confirmed: #${order.orderNumber}\n\nThank you, ${order.customerInfo?.name}!\nTotal: ${formatCurrency(order.pricing?.grandTotal)}\nTrack your order at: ${trackingUrl}\n\nCustomer Support: ${SHOP_PHONE}`
   };
 };
 
 // 3. PAYMENT CONFIRMATION EMAIL (Razorpay)
-export const paymentConfirmationTemplate = ({ order, clientUrl = 'http://localhost:5173' }) => {
+export const paymentConfirmationTemplate = ({ order, clientUrl, logoUrl }) => {
+  const resolvedClientUrl = (clientUrl || getFrontendUrl()).replace(/\/+$/, '');
+  const resolvedLogoUrl = logoUrl || getEmailLogoUrl(resolvedClientUrl);
+  const trackingUrl = buildOrderTrackingUrl(order, resolvedClientUrl);
+
   const content = `
     <div style="text-align: center; margin-bottom: 24px;">
       <span style="display: inline-block; background: #dcfce7; color: #15803d; padding: 4px 12px; border-radius: 20px; font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">
@@ -290,21 +317,25 @@ export const paymentConfirmationTemplate = ({ order, clientUrl = 'http://localho
     ${renderPricingSummary(order.pricing, order.paymentMethod)}
 
     <div style="text-align: center; margin: 30px 0 10px 0;">
-      <a href="${clientUrl}/orders" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
-        View Order & Invoice
+      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
+        View Order &amp; Track Status
       </a>
     </div>
   `;
 
   return {
     subject: `Payment Successful for Order #${order.orderNumber} - Aura Fashion`,
-    html: baseLayout({ title: `Payment Confirmation #${order.orderNumber}`, preheader: `Payment of ${formatCurrency(order.pricing?.grandTotal)} successfully received for Order #${order.orderNumber}.`, content, clientUrl }),
-    text: `Payment Received for Order #${order.orderNumber}\n\nAmount: ${formatCurrency(order.pricing?.grandTotal)}\nTransaction: ${order.paymentInfo?.razorpayPaymentId || 'Verified'}\n\nView details: ${clientUrl}/orders`
+    html: baseLayout({ title: `Payment Confirmation #${order.orderNumber}`, preheader: `Payment of ${formatCurrency(order.pricing?.grandTotal)} successfully received for Order #${order.orderNumber}.`, content, logoUrl: resolvedLogoUrl }),
+    text: `Payment Received for Order #${order.orderNumber}\n\nAmount: ${formatCurrency(order.pricing?.grandTotal)}\nTransaction: ${order.paymentInfo?.razorpayPaymentId || 'Verified'}\n\nTrack your order: ${trackingUrl}`
   };
 };
 
 // 4. ORDER STATUS UPDATE / SHIPPED / DELIVERED
-export const orderStatusUpdateTemplate = ({ order, previousStatus, newStatus, trackingNumber, comment, clientUrl = 'http://localhost:5173' }) => {
+export const orderStatusUpdateTemplate = ({ order, previousStatus, newStatus, trackingNumber, comment, clientUrl, logoUrl }) => {
+  const resolvedClientUrl = (clientUrl || getFrontendUrl()).replace(/\/+$/, '');
+  const resolvedLogoUrl = logoUrl || getEmailLogoUrl(resolvedClientUrl);
+  const trackingUrl = buildOrderTrackingUrl(order, resolvedClientUrl);
+
   const statusDetails = {
     CONFIRMED: { label: 'Order Confirmed', color: '#b45309', bg: '#fef3c7', msg: 'Your order has been officially confirmed by our studio team.' },
     PROCESSING: { label: 'In Processing', color: '#0369a1', bg: '#e0f2fe', msg: 'Our artisans are tailoring and preparing your items with precision.' },
@@ -358,21 +389,23 @@ export const orderStatusUpdateTemplate = ({ order, previousStatus, newStatus, tr
     ${renderOrderItemsTable(order.items)}
 
     <div style="text-align: center; margin: 30px 0 10px 0;">
-      <a href="${clientUrl}/orders" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
-        Track Live Status
+      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
+        TRACK LIVE STATUS
       </a>
     </div>
   `;
 
   return {
     subject: `Update on Order #${order.orderNumber}: ${curr.label} - Aura Fashion`,
-    html: baseLayout({ title: `Order #${order.orderNumber} Status: ${curr.label}`, preheader: `Your order #${order.orderNumber} is now: ${curr.label}.`, content, clientUrl }),
-    text: `Order #${order.orderNumber} Status Update: ${curr.label}\n\n${curr.msg}\n${trackingNumber ? `Tracking Number: ${trackingNumber}\n` : ''}Track live at: ${clientUrl}/orders\n\nCustomer Support: ${SHOP_PHONE}`
+    html: baseLayout({ title: `Order #${order.orderNumber} Status: ${curr.label}`, preheader: `Your order #${order.orderNumber} is now: ${curr.label}.`, content, logoUrl: resolvedLogoUrl }),
+    text: `Order #${order.orderNumber} Status Update: ${curr.label}\n\n${curr.msg}\n${trackingNumber ? `Tracking Number: ${trackingNumber}\n` : ''}Track live at: ${trackingUrl}\n\nCustomer Support: ${SHOP_PHONE}`
   };
 };
 
 // 5. ORDER CANCELLED EMAIL
-export const orderCancelledTemplate = ({ order, reason, clientUrl = 'http://localhost:5173' }) => {
+export const orderCancelledTemplate = ({ order, reason, clientUrl, logoUrl }) => {
+  const resolvedClientUrl = (clientUrl || getFrontendUrl()).replace(/\/+$/, '');
+  const resolvedLogoUrl = logoUrl || getEmailLogoUrl(resolvedClientUrl);
   const isPrepaid = order.paymentMethod === 'RAZORPAY';
 
   const content = `
@@ -408,7 +441,7 @@ export const orderCancelledTemplate = ({ order, reason, clientUrl = 'http://loca
     ${renderOrderItemsTable(order.items)}
 
     <div style="text-align: center; margin: 30px 0 10px 0;">
-      <a href="${clientUrl}/shop" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
+      <a href="${resolvedClientUrl}/shop" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
         Continue Shopping
       </a>
     </div>
@@ -416,13 +449,17 @@ export const orderCancelledTemplate = ({ order, reason, clientUrl = 'http://loca
 
   return {
     subject: `Order #${order.orderNumber} Cancelled - Aura Fashion`,
-    html: baseLayout({ title: `Order Cancelled #${order.orderNumber}`, preheader: `Your order #${order.orderNumber} has been cancelled.`, content, clientUrl }),
-    text: `Order #${order.orderNumber} Cancelled.\n\nDear ${order.customerInfo?.name}, your order has been cancelled.\n${isPrepaid ? `A refund of ${formatCurrency(order.pricing?.grandTotal)} has been initiated.` : ''}\n\nSupport: ${SHOP_PHONE}`
+    html: baseLayout({ title: `Order Cancelled #${order.orderNumber}`, preheader: `Your order #${order.orderNumber} has been cancelled.`, content, logoUrl: resolvedLogoUrl }),
+    text: `Order #${order.orderNumber} Cancelled.\n\nDear ${order.customerInfo?.name}, your order has been cancelled.\n${isPrepaid ? `A refund of ${formatCurrency(order.pricing?.grandTotal)} has been initiated.` : ''}\n\nShop: ${resolvedClientUrl}/shop\nSupport: ${SHOP_PHONE}`
   };
 };
 
 // 6. REFUND PROCESSED EMAIL
-export const refundProcessedTemplate = ({ order, refundAmount, clientUrl = 'http://localhost:5173' }) => {
+export const refundProcessedTemplate = ({ order, refundAmount, clientUrl, logoUrl }) => {
+  const resolvedClientUrl = (clientUrl || getFrontendUrl()).replace(/\/+$/, '');
+  const resolvedLogoUrl = logoUrl || getEmailLogoUrl(resolvedClientUrl);
+  const trackingUrl = buildOrderTrackingUrl(order, resolvedClientUrl);
+
   const content = `
     <div style="text-align: center; margin-bottom: 24px;">
       <span style="display: inline-block; background: #dcfce7; color: #15803d; padding: 4px 12px; border-radius: 20px; font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">
@@ -441,7 +478,7 @@ export const refundProcessedTemplate = ({ order, refundAmount, clientUrl = 'http
     </p>
 
     <div style="text-align: center; margin: 30px 0 10px 0;">
-      <a href="${clientUrl}/orders" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
+      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
         View Order Details
       </a>
     </div>
@@ -449,13 +486,16 @@ export const refundProcessedTemplate = ({ order, refundAmount, clientUrl = 'http
 
   return {
     subject: `Refund Processed for Order #${order.orderNumber} - Aura Fashion`,
-    html: baseLayout({ title: `Refund Processed #${order.orderNumber}`, preheader: `Your refund of ${formatCurrency(refundAmount || order.pricing?.grandTotal)} has been processed.`, content, clientUrl }),
-    text: `Refund Processed for Order #${order.orderNumber}.\n\nAmount: ${formatCurrency(refundAmount || order.pricing?.grandTotal)} back to your original payment method.\n\nSupport: ${SHOP_PHONE}`
+    html: baseLayout({ title: `Refund Processed #${order.orderNumber}`, preheader: `Your refund of ${formatCurrency(refundAmount || order.pricing?.grandTotal)} has been processed.`, content, logoUrl: resolvedLogoUrl }),
+    text: `Refund Processed for Order #${order.orderNumber}.\n\nAmount: ${formatCurrency(refundAmount || order.pricing?.grandTotal)} back to your original payment method.\nTrack order: ${trackingUrl}\n\nSupport: ${SHOP_PHONE}`
   };
 };
 
 // 7. PASSWORD RESET EMAIL
-export const passwordResetTemplate = ({ customerName, resetUrl, expireMinutes = 20, clientUrl = 'http://localhost:5173' }) => {
+export const passwordResetTemplate = ({ customerName, resetUrl, expireMinutes = 20, clientUrl, logoUrl }) => {
+  const resolvedClientUrl = (clientUrl || getFrontendUrl()).replace(/\/+$/, '');
+  const resolvedLogoUrl = logoUrl || getEmailLogoUrl(resolvedClientUrl);
+
   const content = `
     <h2 style="font-family: Georgia, serif; font-size: 22px; color: #1c1917; margin: 0 0 12px 0;">
       Reset Your Aura Fashion Password
@@ -466,7 +506,7 @@ export const passwordResetTemplate = ({ customerName, resetUrl, expireMinutes = 
     </p>
 
     <div style="text-align: center; margin: 28px 0;">
-      <a href="${resetUrl}" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 14px 32px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; box-shadow: 0 4px 14px rgba(131, 39, 41, 0.3);">
+      <a href="${resetUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #ffffff; padding: 14px 32px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; box-shadow: 0 4px 14px rgba(131, 39, 41, 0.3); text-decoration: none;">
         Reset Password
       </a>
     </div>
@@ -477,19 +517,31 @@ export const passwordResetTemplate = ({ customerName, resetUrl, expireMinutes = 
 
     <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #f5f5f4; font-size: 11px; color: #a8a29e; word-break: break-all;">
       Or copy and paste this link into your browser:<br>
-      <a href="${resetUrl}" style="color: ${BRAND_COLOR};">${resetUrl}</a>
+      <a href="${resetUrl}" target="_blank" rel="noopener noreferrer" style="color: ${BRAND_COLOR};">${resetUrl}</a>
     </div>
   `;
 
   return {
     subject: 'Password Reset Request - Aura Fashion',
-    html: baseLayout({ title: 'Password Reset Request', preheader: `Reset your Aura Fashion account password. Link expires in ${expireMinutes} minutes.`, content, clientUrl }),
+    html: baseLayout({ title: 'Password Reset Request', preheader: `Reset your Aura Fashion account password. Link expires in ${expireMinutes} minutes.`, content, logoUrl: resolvedLogoUrl }),
     text: `Password Reset Request - Aura Fashion\n\nClick the link below to reset your password (valid for ${expireMinutes} minutes):\n${resetUrl}\n\nIf you did not request this, please disregard.\nSupport: ${SHOP_PHONE}`
   };
 };
 
+const resolveOptionalAdminLogo = (adminUrl, explicitLogoUrl) => {
+  if (explicitLogoUrl) return explicitLogoUrl;
+  try {
+    return getEmailLogoUrl();
+  } catch {
+    return adminUrl ? `${adminUrl}/logo-white.png` : null;
+  }
+};
+
 // 8. ADMIN: NEW ORDER ALERT
-export const adminNewOrderTemplate = ({ order, adminUrl = 'http://localhost:5174' }) => {
+export const adminNewOrderTemplate = ({ order, adminUrl, logoUrl }) => {
+  const resolvedAdminUrl = adminUrl !== undefined ? adminUrl : getAdminFrontendUrl();
+  const resolvedLogoUrl = resolveOptionalAdminLogo(resolvedAdminUrl, logoUrl);
+
   const content = `
     <div style="background-color: #fef3c7; border: 1px solid #fde68a; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px;">
       <span style="font-size: 12px; font-weight: bold; text-transform: uppercase; color: #92400e; letter-spacing: 1px;">
@@ -509,22 +561,31 @@ export const adminNewOrderTemplate = ({ order, adminUrl = 'http://localhost:5174
     ${renderPricingSummary(order.pricing, order.paymentMethod)}
     ${renderAddressCard(order.shippingAddress)}
 
+    ${
+      resolvedAdminUrl
+        ? `
     <div style="text-align: center; margin: 28px 0 10px 0;">
-      <a href="${adminUrl}/orders" style="display: inline-block; background-color: #1c1917; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
+      <a href="${resolvedAdminUrl}/orders" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #1c1917; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
         Open in Admin Portal
       </a>
     </div>
+    `
+        : ''
+    }
   `;
 
   return {
     subject: `🚨 [New Order] #${order.orderNumber} from ${order.customerInfo?.name} - ${formatCurrency(order.pricing?.grandTotal)}`,
-    html: baseLayout({ title: `Admin Alert: Order #${order.orderNumber}`, preheader: `New order #${order.orderNumber} received for ${formatCurrency(order.pricing?.grandTotal)}.`, content, clientUrl: adminUrl }),
-    text: `New Order Received: #${order.orderNumber}\nCustomer: ${order.customerInfo?.name} (${order.customerInfo?.phone})\nTotal: ${formatCurrency(order.pricing?.grandTotal)}\nMethod: ${order.paymentMethod}\n\nOpen admin: ${adminUrl}/orders`
+    html: baseLayout({ title: `Admin Alert: Order #${order.orderNumber}`, preheader: `New order #${order.orderNumber} received for ${formatCurrency(order.pricing?.grandTotal)}.`, content, logoUrl: resolvedLogoUrl }),
+    text: `New Order Received: #${order.orderNumber}\nCustomer: ${order.customerInfo?.name} (${order.customerInfo?.phone})\nTotal: ${formatCurrency(order.pricing?.grandTotal)}\nMethod: ${order.paymentMethod}${resolvedAdminUrl ? `\n\nOpen admin: ${resolvedAdminUrl}/orders` : ''}`
   };
 };
 
 // 9. ADMIN: LOW STOCK ALERT
-export const adminLowStockTemplate = ({ product, variant, currentStock, adminUrl = 'http://localhost:5174' }) => {
+export const adminLowStockTemplate = ({ product, variant, currentStock, adminUrl, logoUrl }) => {
+  const resolvedAdminUrl = adminUrl !== undefined ? adminUrl : getAdminFrontendUrl();
+  const resolvedLogoUrl = resolveOptionalAdminLogo(resolvedAdminUrl, logoUrl);
+
   const content = `
     <div style="background-color: #fee2e2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px;">
       <span style="font-size: 12px; font-weight: bold; text-transform: uppercase; color: #b91c1c; letter-spacing: 1px;">
@@ -558,22 +619,31 @@ export const adminLowStockTemplate = ({ product, variant, currentStock, adminUrl
       </tr>
     </table>
 
+    ${
+      resolvedAdminUrl
+        ? `
     <div style="text-align: center; margin: 28px 0 10px 0;">
-      <a href="${adminUrl}/inventory" style="display: inline-block; background-color: #1c1917; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
+      <a href="${resolvedAdminUrl}/inventory" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #1c1917; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
         Restock in Admin Portal
       </a>
     </div>
+    `
+        : ''
+    }
   `;
 
   return {
     subject: `⚠️ [Low Stock Alert] ${product.name} (${variant.size} / ${variant.color}) - Only ${currentStock} left!`,
-    html: baseLayout({ title: 'Low Stock Alert', preheader: `Low stock alert for ${product.name} - SKU: ${variant.sku}.`, content, clientUrl: adminUrl }),
-    text: `Low Stock Alert: ${product.name}\nSKU: ${variant.sku}\nVariant: ${variant.size} / ${variant.color}\nUnits Remaining: ${currentStock}\n\nRestock at: ${adminUrl}/inventory`
+    html: baseLayout({ title: 'Low Stock Alert', preheader: `Low stock alert for ${product.name} - SKU: ${variant.sku}.`, content, logoUrl: resolvedLogoUrl }),
+    text: `Low Stock Alert: ${product.name}\nSKU: ${variant.sku}\nVariant: ${variant.size} / ${variant.color}\nUnits Remaining: ${currentStock}${resolvedAdminUrl ? `\n\nRestock at: ${resolvedAdminUrl}/inventory` : ''}`
   };
 };
 
 // 10. ADMIN: CUSTOMER CANCELLATION ALERT
-export const adminOrderCancelledAlertTemplate = ({ order, reason, adminUrl = 'http://localhost:5174' }) => {
+export const adminOrderCancelledAlertTemplate = ({ order, reason, adminUrl, logoUrl }) => {
+  const resolvedAdminUrl = adminUrl !== undefined ? adminUrl : getAdminFrontendUrl();
+  const resolvedLogoUrl = resolveOptionalAdminLogo(resolvedAdminUrl, logoUrl);
+
   const content = `
     <div style="background-color: #fee2e2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px;">
       <span style="font-size: 12px; font-weight: bold; text-transform: uppercase; color: #b91c1c; letter-spacing: 1px;">
@@ -590,22 +660,30 @@ export const adminOrderCancelledAlertTemplate = ({ order, reason, adminUrl = 'ht
       Reason: <em>${reason || 'No reason specified'}</em>
     </p>
 
+    ${
+      resolvedAdminUrl
+        ? `
     <div style="text-align: center; margin: 24px 0 10px 0;">
-      <a href="${adminUrl}/orders" style="display: inline-block; background-color: #1c1917; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px;">
+      <a href="${resolvedAdminUrl}/orders" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #1c1917; color: #ffffff; padding: 13px 28px; font-size: 13px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase; border-radius: 8px; text-decoration: none;">
         Manage in Admin Portal
       </a>
     </div>
+    `
+        : ''
+    }
   `;
 
   return {
     subject: `⚠️ [Order Cancelled] #${order.orderNumber} by ${order.customerInfo?.name}`,
-    html: baseLayout({ title: `Order Cancelled #${order.orderNumber}`, preheader: `Customer ${order.customerInfo?.name} cancelled order #${order.orderNumber}.`, content, clientUrl: adminUrl }),
-    text: `Order #${order.orderNumber} cancelled by customer ${order.customerInfo?.name}.\nReason: ${reason || 'None'}\n\nAdmin: ${adminUrl}/orders`
+    html: baseLayout({ title: `Order Cancelled #${order.orderNumber}`, preheader: `Customer ${order.customerInfo?.name} cancelled order #${order.orderNumber}.`, content, logoUrl: resolvedLogoUrl }),
+    text: `Order #${order.orderNumber} cancelled by customer ${order.customerInfo?.name}.\nReason: ${reason || 'None'}${resolvedAdminUrl ? `\n\nAdmin: ${resolvedAdminUrl}/orders` : ''}`
   };
 };
 
 // 11. ADMIN: OTP SECURITY VERIFICATION TEMPLATE
-export const adminOtpTemplate = ({ adminName, otpCode, purpose = 'Password Recovery', expireMinutes = 5, adminUrl = 'http://localhost:5174' }) => {
+export const adminOtpTemplate = ({ adminName, otpCode, purpose = 'Password Recovery', expireMinutes = 5, logoUrl }) => {
+  const resolvedLogoUrl = resolveOptionalAdminLogo(getAdminFrontendUrl(), logoUrl);
+
   const content = `
     <div style="text-align: center; margin-bottom: 24px;">
       <span style="display: inline-block; background-color: #fef2f2; border: 1px solid #fecaca; color: ${BRAND_COLOR}; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 2px; padding: 6px 14px; border-radius: 9999px;">
@@ -652,7 +730,7 @@ export const adminOtpTemplate = ({ adminName, otpCode, purpose = 'Password Recov
       title: `Admin OTP Verification - Aura Fashion`,
       preheader: `Your single-use Aura Fashion Admin OTP is ${otpCode}. Valid for ${expireMinutes} minutes.`,
       content,
-      clientUrl: adminUrl
+      logoUrl: resolvedLogoUrl
     }),
     text: `Aura Fashion Administrator OTP Verification\n\nYour security code is: ${otpCode}\nPurpose: ${purpose}\nValid for: ${expireMinutes} minutes (single-use only).\n\nIf you did not request this, please review your security immediately.`
   };

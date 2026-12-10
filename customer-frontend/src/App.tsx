@@ -49,6 +49,7 @@ export const App: React.FC = () => {
                     <Route path="/checkout" element={<CheckoutPage />} />
                     <Route path="/order-success/:id" element={<OrderSuccessPage />} />
                     <Route path="/track-order" element={<OrderTrackingPage />} />
+                    <Route path="/track-order/:id" element={<OrderTrackingPage />} />
                     <Route path="/tracking" element={<OrderTrackingPage />} />
                     <Route path="/my-orders" element={<MyOrdersPage />} />
                     <Route path="/order/:id" element={<OrderDetailPage />} />

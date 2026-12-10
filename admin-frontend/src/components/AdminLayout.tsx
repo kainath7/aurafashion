@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { io, Socket } from 'socket.io-client';
 import {
   LayoutDashboard,
   Shirt,
@@ -18,6 +17,8 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
+import api from '../services/api';
+import { disconnectAdminSocket, getAdminSocket } from '../services/socket';
 
 interface AdminLayoutProps {
   children: React.ReactNode;
@@ -30,31 +31,55 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [newOrderNotification, setNewOrderNotification] = useState<string | null>(null);
-  const [socketConnected, setSocketConnected] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(() =>
+    Boolean(token && getAdminSocket().connected)
+  );
+  const [storeFrontendUrl, setStoreFrontendUrl] = useState<string>(
+    import.meta.env.VITE_FRONTEND_URL || import.meta.env.VITE_CLIENT_URL || ''
+  );
+
+  useEffect(() => {
+    api
+      .get('/settings')
+      .then((res) => {
+        if (res.data?.frontendUrl) {
+          setStoreFrontendUrl(res.data.frontendUrl);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!token) return;
 
-    const socketUrl = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
-    const socket: Socket = io(socketUrl);
+    const socket = getAdminSocket();
 
-    socket.on('connect', () => {
+    const handleConnect = () => {
       setSocketConnected(true);
       socket.emit('join_admin_channel', token);
-    });
+    };
 
-    socket.on('new_order', (data: any) => {
+    const handleNewOrder = (data: any) => {
       setNewOrderNotification(`New Order ${data.orderNumber} placed for ₹${data.grandTotal}!`);
-      // Auto clear after 8 seconds
       setTimeout(() => setNewOrderNotification(null), 8000);
-    });
+    };
 
-    socket.on('disconnect', () => {
+    const handleDisconnect = () => {
       setSocketConnected(false);
-    });
+    };
+
+    if (socket.connected) {
+      socket.emit('join_admin_channel', token);
+    }
+
+    socket.on('connect', handleConnect);
+    socket.on('new_order', handleNewOrder);
+    socket.on('disconnect', handleDisconnect);
 
     return () => {
-      socket.disconnect();
+      socket.off('connect', handleConnect);
+      socket.off('new_order', handleNewOrder);
+      socket.off('disconnect', handleDisconnect);
     };
   }, [token]);
 
@@ -134,15 +159,17 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
 
         {/* Sidebar Footer */}
         <div className="p-4 border-t border-slate-800 space-y-3">
-          <a
-            href="http://localhost:5173"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-between px-3 py-2 text-xs font-semibold text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
-          >
-            <span>Customer Website</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          {storeFrontendUrl && (
+            <a
+              href={storeFrontendUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-between px-3 py-2 text-xs font-semibold text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+            >
+              <span>Customer Website</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
 
           <div className="pt-2 flex items-center justify-between">
             <div className="truncate">
@@ -151,6 +178,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </div>
             <button
               onClick={() => {
+                disconnectAdminSocket();
                 logout();
                 navigate('/login');
               }}

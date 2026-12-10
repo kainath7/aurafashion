@@ -18,6 +18,60 @@ const specificationSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const externalShoppingLinkSchema = new mongoose.Schema(
+  {
+    marketplace: {
+      type: String,
+      required: [true, 'Marketplace is required'],
+      enum: ['Amazon', 'Meesho', 'Flipkart', 'Myntra', 'Custom Store'],
+      trim: true
+    },
+    productUrl: {
+      type: String,
+      required: [true, 'External product URL is required'],
+      trim: true,
+      validate: {
+        validator: function (v) {
+          try {
+            const parsed = new URL(v);
+            return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+          } catch {
+            return false;
+          }
+        },
+        message: 'External product URL must be a valid http or https URL'
+      }
+    },
+    productTitle: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: [200, 'External product title cannot exceed 200 characters']
+    },
+    productImage: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    productImagePublicId: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    customLabel: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: [60, 'Custom button label cannot exceed 60 characters']
+    },
+    enabled: {
+      type: Boolean,
+      default: true
+    }
+  },
+  { _id: true }
+);
+
 const productSchema = new mongoose.Schema(
   {
     name: {
@@ -120,6 +174,10 @@ const productSchema = new mongoose.Schema(
     ratingsQuantity: {
       type: Number,
       default: 0
+    },
+    externalShoppingLinks: {
+      type: [externalShoppingLinkSchema],
+      default: []
     }
   },
   {

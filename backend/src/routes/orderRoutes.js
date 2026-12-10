@@ -5,6 +5,7 @@ import {
   getMyOrders,
   getOrderById,
   trackOrder,
+  trackOrderById,
   cancelMyOrder,
   adminGetAllOrders,
   adminUpdateOrderStatus,
@@ -14,8 +15,9 @@ import { protectCustomer, protectAdmin, optionalCustomer } from '../middleware/a
 
 const router = express.Router();
 
-// Order tracking without customer login (Public)
+// Order tracking without customer login (Public lookup or signed tracking link)
 router.post('/track', trackOrder);
+router.get('/track/:id', optionalCustomer, trackOrderById);
 
 // Customer / Guest order routes
 router.post('/', optionalCustomer, createOrder);

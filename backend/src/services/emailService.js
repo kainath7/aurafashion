@@ -13,6 +13,12 @@ import EmailLog from '../models/EmailLog.js';
 import Order from '../models/Order.js';
 import StoreSettings from '../models/StoreSettings.js';
 import {
+  assertNoLocalhostInProductionEmail,
+  getAdminFrontendUrl,
+  getEmailLogoUrl,
+  getFrontendUrl
+} from '../config/urls.js';
+import {
   welcomeEmailTemplate,
   orderConfirmationTemplate,
   paymentConfirmationTemplate,
@@ -174,6 +180,24 @@ export const sendEmail = async ({
   if (!recipient) {
     console.warn(`[Email Warning] Cannot send ${emailType} email: No recipient provided.`);
     return { success: false, error: 'Recipient email is required' };
+  }
+
+  try {
+    assertNoLocalhostInProductionEmail({ html, text });
+  } catch (urlGuardErr) {
+    console.error(`[Email Security Blocked] ${emailType} to ${recipient}: ${urlGuardErr.message}`);
+    await logEmail({
+      recipient,
+      emailType,
+      subject,
+      orderId,
+      orderNumber,
+      status: 'FAILED',
+      error: urlGuardErr.message,
+      attempts: 0,
+      metadata
+    });
+    return { success: false, error: urlGuardErr.message };
   }
 
   // 1. Check Store Settings Notification Preferences
@@ -414,12 +438,44 @@ const logEmail = async (data) => {
 // HIGH-LEVEL SERVICE CONVENIENCE METHODS
 // ==========================================
 
+// Helper to safely resolve validated production frontend URL & logo URL before sending customer emails
+const resolveCustomerEmailContext = async ({ to, emailType, orderId = null, orderNumber = null, metadata = {} }) => {
+  try {
+    const clientUrl = getFrontendUrl();
+    const logoUrl = getEmailLogoUrl(clientUrl);
+    return { ok: true, clientUrl, logoUrl };
+  } catch (err) {
+    console.error(`[Email Config Error] Cannot send ${emailType}: ${err.message}`);
+    if (to) {
+      await logEmail({
+        recipient: to.trim().toLowerCase(),
+        emailType,
+        subject: `${emailType} blocked - FRONTEND_URL configuration error`,
+        orderId,
+        orderNumber,
+        status: 'FAILED',
+        error: err.message,
+        attempts: 0,
+        metadata
+      });
+    }
+    return { ok: false, error: err.message };
+  }
+};
+
 // 1. Welcome Email
 export const sendWelcomeEmail = async (user) => {
-  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+  const ctx = await resolveCustomerEmailContext({
+    to: user.email,
+    emailType: 'WELCOME',
+    metadata: { userId: user._id }
+  });
+  if (!ctx.ok) return { success: false, error: ctx.error };
+
   const { subject, html, text } = welcomeEmailTemplate({
     customerName: user.name,
-    clientUrl
+    clientUrl: ctx.clientUrl,
+    logoUrl: ctx.logoUrl
   });
 
   return sendEmail({
@@ -434,10 +490,18 @@ export const sendWelcomeEmail = async (user) => {
 
 // 2. Order Confirmation / Placed Email
 export const sendOrderConfirmationEmail = async (order) => {
-  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+  const ctx = await resolveCustomerEmailContext({
+    to: order.customerInfo?.email,
+    emailType: 'ORDER_CONFIRMATION',
+    orderId: order._id,
+    orderNumber: order.orderNumber
+  });
+  if (!ctx.ok) return { success: false, error: ctx.error };
+
   const { subject, html, text } = orderConfirmationTemplate({
     order,
-    clientUrl
+    clientUrl: ctx.clientUrl,
+    logoUrl: ctx.logoUrl
   });
 
   return sendEmail({
@@ -453,10 +517,18 @@ export const sendOrderConfirmationEmail = async (order) => {
 
 // 3. Payment Confirmation Email (Razorpay)
 export const sendPaymentConfirmationEmail = async (order) => {
-  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+  const ctx = await resolveCustomerEmailContext({
+    to: order.customerInfo?.email,
+    emailType: 'PAYMENT_CONFIRMATION',
+    orderId: order._id,
+    orderNumber: order.orderNumber
+  });
+  if (!ctx.ok) return { success: false, error: ctx.error };
+
   const { subject, html, text } = paymentConfirmationTemplate({
     order,
-    clientUrl
+    clientUrl: ctx.clientUrl,
+    logoUrl: ctx.logoUrl
   });
 
   return sendEmail({
@@ -482,19 +554,27 @@ export const sendOrderStatusUpdateEmail = async ({
   trackingNumber = '',
   comment = ''
 }) => {
-  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+  let emailType = 'ORDER_STATUS_UPDATE';
+  if (newStatus === 'SHIPPED') emailType = 'ORDER_SHIPPED';
+  if (newStatus === 'DELIVERED') emailType = 'ORDER_DELIVERED';
+
+  const ctx = await resolveCustomerEmailContext({
+    to: order.customerInfo?.email,
+    emailType,
+    orderId: order._id,
+    orderNumber: order.orderNumber
+  });
+  if (!ctx.ok) return { success: false, error: ctx.error };
+
   const { subject, html, text } = orderStatusUpdateTemplate({
     order,
     previousStatus,
     newStatus,
     trackingNumber: trackingNumber || order.trackingNumber,
     comment,
-    clientUrl
+    clientUrl: ctx.clientUrl,
+    logoUrl: ctx.logoUrl
   });
-
-  let emailType = 'ORDER_STATUS_UPDATE';
-  if (newStatus === 'SHIPPED') emailType = 'ORDER_SHIPPED';
-  if (newStatus === 'DELIVERED') emailType = 'ORDER_DELIVERED';
 
   return sendEmail({
     to: order.customerInfo?.email,
@@ -510,11 +590,19 @@ export const sendOrderStatusUpdateEmail = async ({
 
 // 5. Order Cancellation Email (Customer)
 export const sendOrderCancelledEmail = async (order, reason = '') => {
-  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+  const ctx = await resolveCustomerEmailContext({
+    to: order.customerInfo?.email,
+    emailType: 'ORDER_CANCELLED',
+    orderId: order._id,
+    orderNumber: order.orderNumber
+  });
+  if (!ctx.ok) return { success: false, error: ctx.error };
+
   const { subject, html, text } = orderCancelledTemplate({
     order,
     reason,
-    clientUrl
+    clientUrl: ctx.clientUrl,
+    logoUrl: ctx.logoUrl
   });
 
   return sendEmail({
@@ -531,11 +619,19 @@ export const sendOrderCancelledEmail = async (order, reason = '') => {
 
 // 6. Refund Processed Email
 export const sendRefundProcessedEmail = async (order, refundAmount) => {
-  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+  const ctx = await resolveCustomerEmailContext({
+    to: order.customerInfo?.email,
+    emailType: 'REFUND_PROCESSED',
+    orderId: order._id,
+    orderNumber: order.orderNumber
+  });
+  if (!ctx.ok) return { success: false, error: ctx.error };
+
   const { subject, html, text } = refundProcessedTemplate({
     order,
     refundAmount,
-    clientUrl
+    clientUrl: ctx.clientUrl,
+    logoUrl: ctx.logoUrl
   });
 
   return sendEmail({
@@ -550,19 +646,23 @@ export const sendRefundProcessedEmail = async (order, refundAmount) => {
   });
 };
 
-// 7. Password Reset Email
-export const sendPasswordResetEmail = async (user, rawToken, originUrl = null) => {
-  let clientUrl = (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/+$/, '');
-  if (originUrl && (originUrl.startsWith('http://localhost') || originUrl.startsWith('https://'))) {
-    clientUrl = originUrl.replace(/\/+$/, '');
-  }
-  const resetUrl = `${clientUrl}/reset-password/${rawToken}`;
+// 7. Password Reset Email (strictly uses validated FRONTEND_URL, never untrusted request Origin)
+export const sendPasswordResetEmail = async (user, rawToken) => {
+  const ctx = await resolveCustomerEmailContext({
+    to: user.email,
+    emailType: 'PASSWORD_RESET',
+    metadata: { userId: user._id }
+  });
+  if (!ctx.ok) return { success: false, error: ctx.error };
+
+  const resetUrl = `${ctx.clientUrl}/reset-password/${rawToken}`;
 
   const { subject, html, text } = passwordResetTemplate({
     customerName: user.name,
     resetUrl,
     expireMinutes: 20,
-    clientUrl
+    clientUrl: ctx.clientUrl,
+    logoUrl: ctx.logoUrl
   });
 
   return sendEmail({
@@ -577,13 +677,21 @@ export const sendPasswordResetEmail = async (user, rawToken, originUrl = null) =
 
 // 8. Admin: New Order Alert
 export const sendAdminNewOrderAlert = async (order) => {
-  const adminUrl = process.env.ADMIN_URL || 'http://localhost:5174';
+  const adminUrl = getAdminFrontendUrl();
+  let logoUrl = null;
+  try {
+    logoUrl = getEmailLogoUrl();
+  } catch {
+    logoUrl = adminUrl ? `${adminUrl}/logo-white.png` : null;
+  }
+
   const settings = await StoreSettings.findOne().catch(() => null);
   const adminEmail = settings?.notifications?.adminNotificationEmail || process.env.ADMIN_EMAIL || 'shoppe.aurafashion@gmail.com';
 
   const { subject, html, text } = adminNewOrderTemplate({
     order,
-    adminUrl
+    adminUrl,
+    logoUrl
   });
 
   return sendEmail({
@@ -599,7 +707,14 @@ export const sendAdminNewOrderAlert = async (order) => {
 
 // 9. Admin: Low Stock Inventory Alert
 export const sendAdminLowStockAlert = async ({ product, variant, currentStock }) => {
-  const adminUrl = process.env.ADMIN_URL || 'http://localhost:5174';
+  const adminUrl = getAdminFrontendUrl();
+  let logoUrl = null;
+  try {
+    logoUrl = getEmailLogoUrl();
+  } catch {
+    logoUrl = adminUrl ? `${adminUrl}/logo-white.png` : null;
+  }
+
   const settings = await StoreSettings.findOne().catch(() => null);
   const adminEmail = settings?.notifications?.adminNotificationEmail || process.env.ADMIN_EMAIL || 'shoppe.aurafashion@gmail.com';
 
@@ -607,7 +722,8 @@ export const sendAdminLowStockAlert = async ({ product, variant, currentStock })
     product,
     variant,
     currentStock,
-    adminUrl
+    adminUrl,
+    logoUrl
   });
 
   return sendEmail({
@@ -622,14 +738,22 @@ export const sendAdminLowStockAlert = async ({ product, variant, currentStock })
 
 // 10. Admin: Order Cancelled by Customer Alert
 export const sendAdminOrderCancelledAlert = async (order, reason = '') => {
-  const adminUrl = process.env.ADMIN_URL || 'http://localhost:5174';
+  const adminUrl = getAdminFrontendUrl();
+  let logoUrl = null;
+  try {
+    logoUrl = getEmailLogoUrl();
+  } catch {
+    logoUrl = adminUrl ? `${adminUrl}/logo-white.png` : null;
+  }
+
   const settings = await StoreSettings.findOne().catch(() => null);
   const adminEmail = settings?.notifications?.adminNotificationEmail || process.env.ADMIN_EMAIL || 'shoppe.aurafashion@gmail.com';
 
   const { subject, html, text } = adminOrderCancelledAlertTemplate({
     order,
     reason,
-    adminUrl
+    adminUrl,
+    logoUrl
   });
 
   return sendEmail({
@@ -646,13 +770,20 @@ export const sendAdminOrderCancelledAlert = async (order, reason = '') => {
 
 // 11. Admin: Security OTP Email
 export const sendAdminOtpEmail = async ({ admin, otpCode, purpose = 'Password Recovery', expireMinutes = 5 }) => {
-  const adminUrl = process.env.ADMIN_URL || 'http://localhost:5174';
+  const adminUrl = getAdminFrontendUrl();
+  let logoUrl = null;
+  try {
+    logoUrl = getEmailLogoUrl();
+  } catch {
+    logoUrl = adminUrl ? `${adminUrl}/logo-white.png` : null;
+  }
+
   const { subject, html, text } = adminOtpTemplate({
     adminName: admin.name,
     otpCode,
     purpose,
     expireMinutes,
-    adminUrl
+    logoUrl
   });
 
   return sendEmail({

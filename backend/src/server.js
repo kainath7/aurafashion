@@ -24,8 +24,8 @@ const startServer = async () => {
     // Initialize Socket.IO
     initSocket(
       server,
-      process.env.CLIENT_URL || 'http://localhost:5173',
-      process.env.ADMIN_URL || 'http://localhost:5174'
+      process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://localhost:5173',
+      process.env.ADMIN_FRONTEND_URL || process.env.ADMIN_URL || 'http://localhost:5174'
     );
 
     server.listen(PORT, () => {

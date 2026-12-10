@@ -38,6 +38,19 @@ export interface ProductImage {
   altText?: string;
 }
 
+export type ExternalMarketplace = 'Amazon' | 'Meesho' | 'Flipkart' | 'Myntra' | 'Custom Store';
+
+export interface ExternalShoppingLink {
+  _id?: string;
+  marketplace: ExternalMarketplace;
+  productUrl: string;
+  productTitle?: string;
+  productImage?: string;
+  productImagePublicId?: string;
+  customLabel?: string;
+  enabled: boolean;
+}
+
 export interface Product {
   _id: string;
   name: string;
@@ -59,6 +72,7 @@ export interface Product {
   isBestSeller: boolean;
   isActive: boolean;
   variants?: ProductVariant[];
+  externalShoppingLinks?: ExternalShoppingLink[];
 }
 
 export interface OrderItem {

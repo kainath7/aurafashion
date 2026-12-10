@@ -13,7 +13,12 @@ export const isAllowedOrigin = (origin) => {
   const normalizedOrigin = origin.trim().replace(/\/$/, '');
 
   // 1. Check environment variables (comma-separated or single)
-  const envOrigins = [process.env.CLIENT_URL, process.env.ADMIN_URL]
+  const envOrigins = [
+    process.env.FRONTEND_URL,
+    process.env.CLIENT_URL,
+    process.env.ADMIN_FRONTEND_URL,
+    process.env.ADMIN_URL
+  ]
     .filter(Boolean)
     .flatMap((val) => val.split(','))
     .map((s) => s.trim().replace(/\/$/, ''))
