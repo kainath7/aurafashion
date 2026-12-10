@@ -1,70 +1,195 @@
-import React, { useEffect, useState } from 'react';
-import { Search, Download, MessageCircle, Eye, X, Check, Truck, Clock } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Search,
+  Download,
+  MessageCircle,
+  Eye,
+  X,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Ban
+} from 'lucide-react';
 import api from '../services/api';
 import { Order } from '../types';
+import { getAdminSocket } from '../services/socket';
+import { useAdminAuth } from '../context/AdminAuthContext';
+import { getImageUrl, handleImageError } from '../utils/imageUrl';
+import { downloadAuthenticatedFile } from '../utils/downloadFile';
 
 export const OrderManagementPage: React.FC = () => {
+  const { token } = useAdminAuth();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalOrders, setTotalOrders] = useState(0);
+  const [fetchError, setFetchError] = useState('');
 
   // Selected order details modal
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const selectedOrderIdRef = useRef<string | null>(null);
   const [newStatus, setNewStatus] = useState('');
   const [statusComment, setStatusComment] = useState('');
   const [trackingNumber, setTrackingNumber] = useState('');
   const [updating, setUpdating] = useState(false);
 
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
+      setFetchError('');
       const params = new URLSearchParams();
+      params.set('page', String(page));
+      params.set('limit', '20');
       if (statusFilter) params.set('status', statusFilter);
-      if (keyword) params.set('keyword', keyword);
+      if (paymentMethodFilter) params.set('paymentMethod', paymentMethodFilter);
+      if (keyword.trim()) params.set('keyword', keyword.trim());
+      if (dateFilter) {
+        const startLocal = new Date(`${dateFilter}T00:00:00`);
+        const endLocal = new Date(`${dateFilter}T23:59:59.999`);
+        if (!Number.isNaN(startLocal.getTime()) && !Number.isNaN(endLocal.getTime())) {
+          params.set('startDate', startLocal.toISOString());
+          params.set('endDate', endLocal.toISOString());
+        } else {
+          params.set('date', dateFilter);
+        }
+      }
 
       const res = await api.get(`/orders/admin/all?${params.toString()}`);
       if (res.data.success) {
-        setOrders(res.data.orders);
+        setOrders(res.data.orders || []);
+        setTotalPages(Math.max(1, res.data.totalPages || 1));
+        setTotalOrders(res.data.totalOrders ?? (res.data.orders?.length || 0));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error fetching admin orders', err);
+      setFetchError(err.response?.data?.message || 'Unable to load orders from server.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, [page, statusFilter, paymentMethodFilter, dateFilter, keyword]);
+
+  useEffect(() => {
+    selectedOrderIdRef.current = selectedOrder?._id || null;
+  }, [selectedOrder]);
 
   useEffect(() => {
     fetchOrders();
-  }, [statusFilter, keyword]);
+  }, [fetchOrders]);
 
-  const handleOpenDetails = (ord: Order) => {
+  // Real-time WebSocket order synchronization + fallback visibility/interval refresh
+  useEffect(() => {
+    const socket = getAdminSocket();
+
+    const syncOrdersAndModal = async (payload?: any) => {
+      await fetchOrders(true);
+      if (payload?.orderId && payload.orderId === selectedOrderIdRef.current) {
+        try {
+          const detailRes = await api.get(`/orders/admin/${payload.orderId}`);
+          if (detailRes.data?.success && detailRes.data?.order) {
+            setSelectedOrder(detailRes.data.order);
+            setNewStatus(detailRes.data.order.orderStatus);
+            setTrackingNumber(detailRes.data.order.trackingNumber || '');
+          }
+        } catch {
+          // ignore modal refresh errors
+        }
+      }
+    };
+
+    const handleConnect = () => {
+      if (token) socket.emit('join_admin_channel', token);
+      fetchOrders(true);
+    };
+
+    if (socket.connected && token) {
+      socket.emit('join_admin_channel', token);
+    }
+
+    socket.on('new_order', syncOrdersAndModal);
+    socket.on('order_status_updated', syncOrdersAndModal);
+    socket.on('connect', handleConnect);
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchOrders(true);
+      }
+    }, 30000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchOrders(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      socket.off('new_order', syncOrdersAndModal);
+      socket.off('order_status_updated', syncOrdersAndModal);
+      socket.off('connect', handleConnect);
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [fetchOrders, token]);
+
+  const handleOpenDetails = async (ord: Order) => {
     setSelectedOrder(ord);
     setNewStatus(ord.orderStatus);
     setStatusComment('');
     setTrackingNumber(ord.trackingNumber || '');
+    try {
+      const res = await api.get(`/orders/admin/${ord._id}`);
+      if (res.data?.success && res.data?.order) {
+        setSelectedOrder(res.data.order);
+        setNewStatus(res.data.order.orderStatus);
+        setTrackingNumber(res.data.order.trackingNumber || '');
+      }
+    } catch {
+      // keep existing order summary if detail refresh fails
+    }
   };
 
-  const handleUpdateStatus = async () => {
+  const applyOrderStatusUpdate = async (targetStatus: string, commentText: string) => {
     if (!selectedOrder) return;
     setUpdating(true);
     try {
       const res = await api.put(`/orders/admin/${selectedOrder._id}/status`, {
-        status: newStatus,
-        comment: statusComment,
+        status: targetStatus,
+        comment: commentText,
         trackingNumber
       });
 
       if (res.data.success) {
         setSelectedOrder(res.data.order);
+        setNewStatus(res.data.order.orderStatus);
         setOrders((prev) => prev.map((o) => (o._id === selectedOrder._id ? res.data.order : o)));
-        alert(`Order status updated to ${newStatus}`);
+        await fetchOrders(true);
+        alert(`Order status updated to ${targetStatus}`);
       }
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error updating order');
     } finally {
       setUpdating(false);
     }
+  };
+
+  const handleUpdateStatus = async () => {
+    await applyOrderStatusUpdate(newStatus, statusComment);
+  };
+
+  const handleCancelOrder = async () => {
+    if (!selectedOrder || selectedOrder.orderStatus === 'CANCELLED') return;
+    if (!window.confirm(`Cancel order ${selectedOrder.orderNumber} and restore inventory?`)) {
+      return;
+    }
+    await applyOrderStatusUpdate(
+      'CANCELLED',
+      statusComment.trim() || 'Cancelled by store administration'
+    );
   };
 
   const statusOptions = [
@@ -88,46 +213,111 @@ export const OrderManagementPage: React.FC = () => {
             Order Fulfillment & Logistics
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Process incoming orders, trigger live courier tracking updates, view customer shipping information.
+            Process incoming orders, trigger live courier tracking updates, view customer shipping information. ({totalOrders} total)
           </p>
         </div>
 
-        <a
-          href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/reports/export/orders`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="px-4 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-xs self-start sm:self-auto"
-        >
-          <Download className="w-3.5 h-3.5 text-[#832729]" /> Export Full Order Log (Excel)
-        </a>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => fetchOrders()}
+            className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-xs cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-slate-600" /> Refresh
+          </button>
+
+          <button
+            type="button"
+            onClick={() => downloadAuthenticatedFile('/reports/export/orders', 'aura_fashion_orders.xlsx')}
+            className="px-4 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-xs cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#832729]" /> Export Full Order Log (Excel)
+          </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row items-center gap-4 justify-between">
-        <div className="relative flex-1 w-full sm:max-w-md">
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs flex flex-col lg:flex-row items-stretch lg:items-center gap-3 justify-between">
+        <div className="relative flex-1 w-full">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search by order number, customer name, email, phone, city..."
+            placeholder="Search by order ID / reference, customer name, email, phone, city..."
             value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
+            onChange={(e) => {
+              setKeyword(e.target.value);
+              setPage(1);
+            }}
             className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-xs"
           />
         </div>
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white w-full sm:w-auto"
-        >
-          <option value="">All Statuses</option>
-          {statusOptions.map((st) => (
-            <option key={st} value={st}>
-              {st}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by order status"
+            className="px-3 py-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white"
+          >
+            <option value="">All Statuses</option>
+            {statusOptions.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={paymentMethodFilter}
+            onChange={(e) => {
+              setPaymentMethodFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by payment method"
+            className="px-3 py-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white"
+          >
+            <option value="">All Payments</option>
+            <option value="COD">COD</option>
+            <option value="RAZORPAY">RAZORPAY</option>
+          </select>
+
+          <input
+            type="date"
+            value={dateFilter}
+            onChange={(e) => {
+              setDateFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by order date"
+            className="px-3 py-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white"
+          />
+
+          {(statusFilter || paymentMethodFilter || dateFilter || keyword) && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('');
+                setPaymentMethodFilter('');
+                setDateFilter('');
+                setKeyword('');
+                setPage(1);
+              }}
+              className="px-3 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </div>
+
+      {fetchError && (
+        <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs font-semibold">
+          {fetchError}
+        </div>
+      )}
 
       {/* Orders Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
@@ -156,7 +346,10 @@ export const OrderManagementPage: React.FC = () => {
                     <td className="py-3 px-4">
                       <p className="font-bold text-slate-800">{ord.orderNumber}</p>
                       <p className="text-[10px] text-slate-400">
-                        {new Date(ord.createdAt).toLocaleDateString('en-IN', { dateStyle: 'medium' })}
+                        {new Date(ord.createdAt).toLocaleString('en-IN', {
+                          dateStyle: 'medium',
+                          timeStyle: 'short'
+                        })}
                       </p>
                     </td>
 
@@ -214,7 +407,7 @@ export const OrderManagementPage: React.FC = () => {
                       <div className="flex items-center justify-end gap-2">
                         <button
                           onClick={() => handleOpenDetails(ord)}
-                          className="px-2.5 py-1 bg-slate-900 text-white rounded text-[11px] font-semibold hover:bg-slate-800 flex items-center gap-1"
+                          className="px-2.5 py-1 bg-slate-900 text-white rounded text-[11px] font-semibold hover:bg-slate-800 flex items-center gap-1 cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" /> Manage
                         </button>
@@ -226,6 +419,33 @@ export const OrderManagementPage: React.FC = () => {
             </table>
           </div>
         )}
+
+        {/* Pagination Footer */}
+        {totalPages > 1 && (
+          <div className="px-4 py-3 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Page <strong>{page}</strong> of <strong>{totalPages}</strong> ({totalOrders} orders)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Prev
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="px-2.5 py-1 bg-white border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+              >
+                Next <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Detailed Order Modal */}
@@ -234,7 +454,7 @@ export const OrderManagementPage: React.FC = () => {
           <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto relative my-8">
             <button
               onClick={() => setSelectedOrder(null)}
-              className="absolute top-6 right-6 text-slate-400 hover:text-slate-700"
+              className="absolute top-6 right-6 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -245,18 +465,28 @@ export const OrderManagementPage: React.FC = () => {
                 <h2 className="font-serif text-2xl font-bold text-slate-900">
                   {selectedOrder.orderNumber}
                 </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Created: {new Date(selectedOrder.createdAt).toLocaleString('en-IN')}
+                  {selectedOrder.updatedAt &&
+                    ` • Updated: ${new Date(selectedOrder.updatedAt).toLocaleString('en-IN')}`}
+                </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {/* Print Invoice */}
-                <a
-                  href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/orders/${selectedOrder._id}/invoice`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold uppercase tracking-wider text-slate-700 hover:bg-slate-50 flex items-center gap-1"
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadAuthenticatedFile(
+                      `/orders/${selectedOrder._id}/invoice`,
+                      `Invoice-${selectedOrder.orderNumber}.pdf`,
+                      true
+                    )
+                  }
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold uppercase tracking-wider text-slate-700 hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" /> PDF Invoice
-                </a>
+                </button>
 
                 {/* WhatsApp Direct Link */}
                 <a
@@ -316,12 +546,25 @@ export const OrderManagementPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex justify-end pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                {!['CANCELLED', 'DELIVERED', 'RETURNED'].includes(selectedOrder.orderStatus) ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelOrder}
+                    disabled={updating}
+                    className="px-3 py-2 border border-red-300 text-red-700 bg-red-50 rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-red-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Ban className="w-3.5 h-3.5" /> Cancel Order
+                  </button>
+                ) : (
+                  <span />
+                )}
+
                 <button
                   type="button"
                   onClick={handleUpdateStatus}
                   disabled={updating}
-                  className="px-4 py-2 bg-[#832729] text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-[#6E1F21]"
+                  className="px-4 py-2 bg-[#832729] text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-[#6E1F21] cursor-pointer disabled:opacity-50"
                 >
                   {updating ? 'Broadcasting Update...' : 'Commit Status Change'}
                 </button>
@@ -335,11 +578,16 @@ export const OrderManagementPage: React.FC = () => {
                 {selectedOrder.items.map((item) => (
                   <div key={item._id} className="pt-2 first:pt-0 flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <img src={item.productImage} alt={item.productName} className="w-10 h-12 object-cover rounded" />
+                      <img
+                        src={getImageUrl(item.productImage)}
+                        alt={item.productName}
+                        onError={handleImageError}
+                        className="w-10 h-12 object-cover rounded bg-slate-100"
+                      />
                       <div>
                         <p className="font-bold text-slate-800">{item.productName}</p>
                         <p className="text-slate-500 text-[11px]">
-                          Size: {item.size} &bull; Color: {item.color} &bull; SKU: {item.sku} &bull; Qty: {item.quantity}
+                          Size: {item.size} &bull; Color: {item.color} &bull; SKU: {item.sku} &bull; ₹{item.price} &times; {item.quantity}
                         </p>
                       </div>
                     </div>
@@ -349,14 +597,32 @@ export const OrderManagementPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Delivery Address & Customer Snapshot */}
+            {/* Payment & Delivery Breakdown */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-4 border-t">
-              <div className="space-y-1">
-                <p className="font-bold text-slate-800">Customer Details</p>
-                <p className="text-slate-600">Name: {selectedOrder.customerInfo.name}</p>
-                <p className="text-slate-600">Email: {selectedOrder.customerInfo.email}</p>
-                <p className="text-slate-600">Phone: {selectedOrder.customerInfo.phone}</p>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <p className="font-bold text-slate-800">Customer Details</p>
+                  <p className="text-slate-600">Name: {selectedOrder.customerInfo.name}</p>
+                  <p className="text-slate-600">Email: {selectedOrder.customerInfo.email}</p>
+                  <p className="text-slate-600">Phone: {selectedOrder.customerInfo.phone}</p>
+                </div>
+
+                <div className="space-y-1 pt-2 border-t border-slate-100">
+                  <p className="font-bold text-slate-800">Payment Summary</p>
+                  <p className="text-slate-600">
+                    Method: <span className="font-semibold">{selectedOrder.paymentMethod}</span> ({selectedOrder.paymentInfo.status})
+                  </p>
+                  <p className="text-slate-600">Items Total: ₹{selectedOrder.pricing.itemsTotal}</p>
+                  <p className="text-slate-600">Delivery Fee: ₹{selectedOrder.pricing.deliveryCharge}</p>
+                  {selectedOrder.pricing.discountAmount > 0 && (
+                    <p className="text-emerald-700">
+                      Discount ({selectedOrder.pricing.couponCode || 'Coupon'}): -₹{selectedOrder.pricing.discountAmount}
+                    </p>
+                  )}
+                  <p className="font-bold text-slate-900">Grand Total: ₹{selectedOrder.pricing.grandTotal}</p>
+                </div>
               </div>
+
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <p className="font-bold text-slate-800">Destination Address</p>
@@ -367,8 +633,13 @@ export const OrderManagementPage: React.FC = () => {
                   )}
                 </div>
                 <p className="text-slate-600">
-                  {selectedOrder.shippingAddress.houseNo}, {selectedOrder.shippingAddress.street}
-                  {selectedOrder.shippingAddress.area ? `, ${selectedOrder.shippingAddress.area}` : ''}
+                  {[
+                    selectedOrder.shippingAddress.houseNo,
+                    selectedOrder.shippingAddress.street,
+                    selectedOrder.shippingAddress.area
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
                 </p>
                 {selectedOrder.shippingAddress.landmark && (
                   <p className="text-slate-500 text-[11px]">Landmark: {selectedOrder.shippingAddress.landmark}</p>
@@ -388,6 +659,21 @@ export const OrderManagementPage: React.FC = () => {
                     >
                       📍 Open Navigation Pin on Google Maps &rarr;
                     </a>
+                  </div>
+                )}
+
+                {selectedOrder.statusHistory && selectedOrder.statusHistory.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 space-y-1">
+                    <p className="font-bold text-slate-800">Delivery & Status History</p>
+                    <div className="space-y-1 max-h-28 overflow-y-auto">
+                      {selectedOrder.statusHistory.map((h, idx) => (
+                        <p key={idx} className="text-[11px] text-slate-600">
+                          <span className="font-semibold text-slate-800">{h.status}</span> —{' '}
+                          {new Date(h.timestamp).toLocaleString('en-IN')}
+                          {h.comment ? ` (${h.comment})` : ''}
+                        </p>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

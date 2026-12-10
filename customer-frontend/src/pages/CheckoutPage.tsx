@@ -73,6 +73,7 @@ export const CheckoutPage: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<'RAZORPAY' | 'COD'>('RAZORPAY');
   const [orderProcessing, setOrderProcessing] = useState(false);
   const [orderError, setOrderError] = useState('');
+  const idempotencyKeyRef = useRef<string | null>(null);
 
   // Delivery calculation
   const freeDeliveryThreshold = settings.freeDeliveryThreshold || 1499;
@@ -104,6 +105,11 @@ export const CheckoutPage: React.FC = () => {
       }
     };
   }, []);
+
+  // Reset submission idempotency key if cart items, coupon, or payment method changes
+  useEffect(() => {
+    idempotencyKeyRef.current = null;
+  }, [cartItems, coupon?.code, paymentMethod]);
 
   if (cartItems.length === 0) {
     return (
@@ -241,6 +247,7 @@ export const CheckoutPage: React.FC = () => {
 
   // Handle Placing Order (Guest or Logged In)
   const handlePlaceOrder = async () => {
+    if (orderProcessing) return;
     setOrderError('');
     setOrderProcessing(true);
 
@@ -309,16 +316,24 @@ export const CheckoutPage: React.FC = () => {
         phone: shippingAddress.phone
       };
 
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `af_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      }
+
       // Create order on backend (Guest supported!)
       const res = await api.post('/orders', {
         items: itemsPayload,
         shippingAddress,
         customerInfo,
         paymentMethod,
-        couponCode: coupon?.code || null
+        couponCode: coupon?.code || null,
+        idempotencyKey: idempotencyKeyRef.current
       });
 
-      if (!res.data?.success) {
+      if (!res.data?.success || !res.data?.order?._id) {
         throw new Error(res.data?.message || 'Failed to place order');
       }
 
@@ -379,6 +394,7 @@ export const CheckoutPage: React.FC = () => {
           },
           modal: {
             ondismiss: function () {
+              idempotencyKeyRef.current = null;
               setOrderProcessing(false);
               setOrderError('Payment process was cancelled. You can retry placing your order.');
             }
@@ -389,6 +405,7 @@ export const CheckoutPage: React.FC = () => {
         rzp.open();
       }
     } catch (err: any) {
+      idempotencyKeyRef.current = null;
       setOrderError(err.response?.data?.message || err.message || 'Error creating order.');
       setOrderProcessing(false);
     }

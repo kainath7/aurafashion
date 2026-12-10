@@ -137,8 +137,15 @@ export interface Order {
     | 'DELIVERED'
     | 'CANCELLED'
     | 'RETURNED';
+  statusHistory?: {
+    status: string;
+    timestamp: string;
+    comment?: string;
+    updatedBy?: string;
+  }[];
   trackingNumber?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface StoreSettings {
@@ -215,8 +222,12 @@ export interface Coupon {
 export interface DashboardStats {
   totalRevenue: number;
   totalOrders: number;
+  todayOrders?: number;
   pendingOrders: number;
+  processingOrders?: number;
   completedOrders: number;
+  deliveredOrders?: number;
+  cancelledOrders?: number;
   totalCustomers: number;
   totalProducts: number;
   lowStockCount: number;

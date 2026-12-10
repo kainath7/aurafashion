@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Search, Download, AlertTriangle, CheckCircle2, XCircle, Edit2, Check } from 'lucide-react';
 import api from '../services/api';
 import { ProductVariant } from '../types';
+import { downloadAuthenticatedFile } from '../utils/downloadFile';
 
 export const InventoryManagementPage: React.FC = () => {
   const [variants, setVariants] = useState<ProductVariant[]>([]);
@@ -69,14 +70,13 @@ export const InventoryManagementPage: React.FC = () => {
           </p>
         </div>
 
-        <a
-          href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/reports/export/inventory`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="px-4 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-xs self-start sm:self-auto"
+        <button
+          type="button"
+          onClick={() => downloadAuthenticatedFile('/reports/export/inventory', 'aura_fashion_inventory.xlsx')}
+          className="px-4 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-xs self-start sm:self-auto cursor-pointer"
         >
           <Download className="w-3.5 h-3.5 text-[#832729]" /> Export Inventory (Excel)
-        </a>
+        </button>
       </div>
 
       {/* Filter and Search Bar */}

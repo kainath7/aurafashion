@@ -14,7 +14,8 @@ import {
   Bell,
   Menu,
   X,
-  ExternalLink
+  ExternalLink,
+  AlertTriangle
 } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import api from '../services/api';
@@ -37,6 +38,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const [storeFrontendUrl, setStoreFrontendUrl] = useState<string>(
     import.meta.env.VITE_FRONTEND_URL || import.meta.env.VITE_CLIENT_URL || ''
   );
+  const [databaseMode, setDatabaseMode] = useState<string>('unknown');
 
   useEffect(() => {
     api
@@ -44,6 +46,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       .then((res) => {
         if (res.data?.frontendUrl) {
           setStoreFrontendUrl(res.data.frontendUrl);
+        }
+      })
+      .catch(() => {});
+
+    api
+      .get('/health')
+      .then((res) => {
+        if (res.data?.database) {
+          setDatabaseMode(res.data.database);
         }
       })
       .catch(() => {});
@@ -233,13 +244,23 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
           </div>
         </header>
 
+        {/* Ephemeral Database Warning Banner */}
+        {databaseMode === 'in-memory-fallback' && (
+          <div className="bg-amber-600 text-white text-xs font-semibold py-2.5 px-6 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Backend is running on temporary in-memory fallback storage (MONGO_URI is not connected). Customer orders will not persist across server restarts until MongoDB Atlas is configured on the backend host.
+            </span>
+          </div>
+        )}
+
         {/* Real-time Toast Alert for New Orders */}
         {newOrderNotification && (
           <div className="bg-[#832729] text-white text-xs font-bold py-3 px-6 shadow-xl flex items-center justify-between animate-bounce">
-            <div className="flex items-center gap-2">
+            <Link to="/orders" className="flex items-center gap-2 hover:underline">
               <Bell className="w-4 h-4" />
-              <span>{newOrderNotification}</span>
-            </div>
+              <span>{newOrderNotification} — View Orders</span>
+            </Link>
             <button
               onClick={() => setNewOrderNotification(null)}
               className="text-white/80 hover:text-white text-xs"

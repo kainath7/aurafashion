@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DollarSign,
@@ -10,36 +10,91 @@ import {
   AlertTriangle,
   ArrowRight,
   TrendingUp,
-  Download
+  Download,
+  PackageCheck,
+  XCircle,
+  Calendar
 } from 'lucide-react';
 import api from '../services/api';
 import { StatCard } from '../components/StatCard';
 import { DashboardStats } from '../types';
+import { getAdminSocket } from '../services/socket';
+import { useAdminAuth } from '../context/AdminAuthContext';
+import { downloadAuthenticatedFile } from '../utils/downloadFile';
 
 export const DashboardOverviewPage: React.FC = () => {
+  const { token } = useAdminAuth();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [monthlySales, setMonthlySales] = useState<{ label: string; sales: number; orders: number }[]>([]);
   const [recentOrders, setRecentOrders] = useState<any[]>([]);
+  const [databaseMode, setDatabaseMode] = useState<string>('persistent-mongodb');
   const [loading, setLoading] = useState(true);
 
-  const fetchStats = async () => {
+  const fetchStats = useCallback(async () => {
     try {
-      const res = await api.get('/reports/dashboard-stats');
-      if (res.data.success) {
-        setStats(res.data.stats);
-        setMonthlySales(res.data.monthlySales || []);
-        setRecentOrders(res.data.recentOrders || []);
+      const [statsRes, healthRes] = await Promise.all([
+        api.get('/reports/dashboard-stats'),
+        api.get('/health').catch(() => null)
+      ]);
+      if (statsRes.data.success) {
+        setStats(statsRes.data.stats);
+        setMonthlySales(statsRes.data.monthlySales || []);
+        setRecentOrders(statsRes.data.recentOrders || []);
+      }
+      if (healthRes?.data?.database) {
+        setDatabaseMode(healthRes.data.database);
       }
     } catch (err) {
       console.error('Error fetching dashboard statistics', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchStats();
-  }, []);
+  }, [fetchStats]);
+
+  // Real-time synchronization + periodic background refresh
+  useEffect(() => {
+    const socket = getAdminSocket();
+    const handleSync = () => {
+      fetchStats();
+    };
+    const handleConnect = () => {
+      if (token) socket.emit('join_admin_channel', token);
+      fetchStats();
+    };
+
+    if (socket.connected && token) {
+      socket.emit('join_admin_channel', token);
+    }
+
+    socket.on('new_order', handleSync);
+    socket.on('order_status_updated', handleSync);
+    socket.on('connect', handleConnect);
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchStats();
+      }
+    }, 30000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchStats();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      socket.off('new_order', handleSync);
+      socket.off('order_status_updated', handleSync);
+      socket.off('connect', handleConnect);
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [fetchStats, token]);
 
   if (loading) {
     return <div className="p-8 text-center text-xs text-slate-500">Loading live database metrics...</div>;
@@ -62,14 +117,13 @@ export const DashboardOverviewPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          <a
-            href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/reports/export/orders`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-4 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-xs"
+          <button
+            type="button"
+            onClick={() => downloadAuthenticatedFile('/reports/export/orders', 'aura_fashion_orders.xlsx')}
+            className="px-4 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shadow-xs cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 text-[#832729]" /> Export Orders (Excel)
-          </a>
+          </button>
         </div>
       </div>
 
@@ -77,24 +131,55 @@ export const DashboardOverviewPage: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <StatCard
           label="Total Revenue"
-          value={`₹${stats?.totalRevenue.toLocaleString('en-IN') || 0}`}
+          value={`₹${(stats?.totalRevenue || 0).toLocaleString('en-IN')}`}
           icon={DollarSign}
           color="text-emerald-600"
-          subtext="Net confirmed sales"
+          subtext="Excludes cancelled & returned orders"
         />
         <StatCard
           label="Total Orders"
           value={stats?.totalOrders || 0}
           icon={ShoppingBag}
           color="text-[#832729]"
-          subtext={`${stats?.completedOrders || 0} delivered successfully`}
+          subtext={`${stats?.deliveredOrders ?? stats?.completedOrders ?? 0} delivered`}
         />
         <StatCard
-          label="Pending Dispatch"
+          label="Today's Orders"
+          value={stats?.todayOrders || 0}
+          icon={Calendar}
+          color="text-indigo-600"
+          subtext="Placed today"
+        />
+        <StatCard
+          label="Pending Orders"
           value={stats?.pendingOrders || 0}
           icon={Clock}
           color="text-amber-600"
-          subtext="Requires packing / fulfillment"
+          subtext="Awaiting processing / confirmation"
+        />
+      </div>
+
+      {/* Secondary Order & Inventory Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <StatCard
+          label="Processing Orders"
+          value={stats?.processingOrders || 0}
+          icon={PackageCheck}
+          color="text-blue-600"
+          subtext="Packed / Shipped / Out for Delivery"
+        />
+        <StatCard
+          label="Delivered Orders"
+          value={stats?.deliveredOrders ?? stats?.completedOrders ?? 0}
+          icon={CheckCircle2}
+          color="text-emerald-600"
+        />
+        <StatCard
+          label="Cancelled Orders"
+          value={stats?.cancelledOrders || 0}
+          icon={XCircle}
+          color="text-rose-600"
+          subtext="Excluded from completed revenue"
         />
         <StatCard
           label="Low Stock Alerts"
@@ -105,8 +190,8 @@ export const DashboardOverviewPage: React.FC = () => {
         />
       </div>
 
-      {/* Secondary Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      {/* Store Catalog & Database Status Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
         <StatCard
           label="Active Garment Styles"
           value={stats?.totalProducts || 0}
@@ -120,17 +205,15 @@ export const DashboardOverviewPage: React.FC = () => {
           color="text-blue-600"
         />
         <StatCard
-          label="Delivered Orders"
-          value={stats?.completedOrders || 0}
-          icon={CheckCircle2}
-          color="text-emerald-600"
-        />
-        <StatCard
-          label="Growth Index"
-          value="100% Dynamic"
+          label="Database Sync"
+          value={databaseMode === 'persistent-mongodb' ? 'Live Persistent DB' : 'In-Memory Fallback'}
           icon={TrendingUp}
-          color="text-[#D4AF37]"
-          subtext="MongoDB Atlas backend"
+          color={databaseMode === 'persistent-mongodb' ? 'text-emerald-600' : 'text-amber-600'}
+          subtext={
+            databaseMode === 'persistent-mongodb'
+              ? 'MongoDB Atlas synchronized'
+              : 'Configure MONGO_URI on backend host'
+          }
         />
       </div>
 

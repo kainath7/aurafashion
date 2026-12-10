@@ -11,6 +11,7 @@ export const OrderSuccessPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { settings } = useStoreSettings();
   const [order, setOrder] = useState<Order | null>(null);
+  const [trackingToken, setTrackingToken] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -26,6 +27,9 @@ export const OrderSuccessPage: React.FC = () => {
         const res = await api.get(`/orders/${id}`);
         if (res.data.success && res.data.order) {
           setOrder(res.data.order);
+          if (res.data.trackingToken) {
+            setTrackingToken(res.data.trackingToken);
+          }
         }
       } catch (err) {
         console.warn('Could not load order details', err);
@@ -142,7 +146,9 @@ export const OrderSuccessPage: React.FC = () => {
       <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
         {/* Invoice PDF download */}
         <a
-          href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/orders/${order._id}/invoice`}
+          href={`${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/orders/${order._id}/invoice${
+            trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''
+          }`}
           target="_blank"
           rel="noopener noreferrer"
           className="px-6 py-3 bg-stone-900 text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-stone-800 transition-colors flex items-center gap-2"

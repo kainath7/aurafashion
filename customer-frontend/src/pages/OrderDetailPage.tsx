@@ -49,7 +49,17 @@ export const OrderDetailPage: React.FC = () => {
     const handleStatusChange = (data: any) => {
       if (data.orderId === id) {
         setOrder((prev) =>
-          prev ? { ...prev, orderStatus: data.status, trackingNumber: data.trackingNumber } : null
+          prev
+            ? {
+                ...prev,
+                orderStatus: data.status,
+                trackingNumber: data.trackingNumber || prev.trackingNumber,
+                ...(data.paymentStatus && prev.paymentInfo
+                  ? { paymentInfo: { ...prev.paymentInfo, status: data.paymentStatus } }
+                  : {}),
+                ...(Array.isArray(data.statusHistory) ? { statusHistory: data.statusHistory } : {})
+              }
+            : null
         );
       }
     };

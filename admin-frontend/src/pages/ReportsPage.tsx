@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, BarChart3, FileSpreadsheet, Package, ShoppingBag } from 'lucide-react';
 import api from '../services/api';
 import { DashboardStats } from '../types';
+import { downloadAuthenticatedFile } from '../utils/downloadFile';
 
 export const ReportsPage: React.FC = () => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -26,9 +27,6 @@ export const ReportsPage: React.FC = () => {
 
     fetchReportData();
   }, []);
-
-  const exportOrdersUrl = `${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/reports/export/orders`;
-  const exportInventoryUrl = `${import.meta.env.VITE_API_URL || 'http://localhost:5000/api'}/reports/export/inventory`;
 
   return (
     <div className="space-y-8 max-w-5xl">
@@ -59,14 +57,13 @@ export const ReportsPage: React.FC = () => {
           <p className="text-xs text-slate-600">
             Export every order record in Microsoft Excel (.xlsx) format for financial auditing, tax reconciliation, and dispatch reviews.
           </p>
-          <a
-            href={exportOrdersUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full py-3 bg-slate-900 text-white rounded-xl text-xs font-bold uppercase tracking-wider hover:bg-slate-800 flex items-center justify-center gap-2"
+          <button
+            type="button"
+            onClick={() => downloadAuthenticatedFile('/reports/export/orders', 'aura_fashion_orders.xlsx')}
+            className="w-full py-3 bg-slate-900 text-white rounded-xl text-xs font-bold uppercase tracking-wider hover:bg-slate-800 flex items-center justify-center gap-2 cursor-pointer"
           >
             <Download className="w-4 h-4" /> Download Orders (Excel)
-          </a>
+          </button>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
@@ -84,14 +81,13 @@ export const ReportsPage: React.FC = () => {
           <p className="text-xs text-slate-600">
             Export all garment SKUs, size/color variant combinations, current warehouse stock levels, and alert statuses to Excel.
           </p>
-          <a
-            href={exportInventoryUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full py-3 bg-[#832729] text-white rounded-xl text-xs font-bold uppercase tracking-wider hover:bg-[#6E1F21] flex items-center justify-center gap-2"
+          <button
+            type="button"
+            onClick={() => downloadAuthenticatedFile('/reports/export/inventory', 'aura_fashion_inventory.xlsx')}
+            className="w-full py-3 bg-[#832729] text-white rounded-xl text-xs font-bold uppercase tracking-wider hover:bg-[#6E1F21] flex items-center justify-center gap-2 cursor-pointer"
           >
             <Download className="w-4 h-4" /> Download Inventory (Excel)
-          </a>
+          </button>
         </div>
       </div>
 

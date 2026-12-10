@@ -9,22 +9,34 @@ import ExcelJS from 'exceljs';
 // @access  Private (Admin)
 export const getDashboardStats = async (req, res, next) => {
   try {
-    const totalOrders = await Order.countDocuments();
-    const pendingOrders = await Order.countDocuments({
-      orderStatus: { $in: ['PENDING', 'CONFIRMED', 'PROCESSING', 'PACKED'] }
-    });
-    const completedOrders = await Order.countDocuments({ orderStatus: 'DELIVERED' });
-    const totalCustomers = await User.countDocuments({ role: 'customer' });
-    const totalProducts = await Product.countDocuments();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
 
-    // Low stock count (variants with stock <= 5 and > 0)
-    const lowStockCount = await ProductVariant.countDocuments({
-      stockQuantity: { $gt: 0, $lte: 5 }
-    });
-
-    const outOfStockCount = await ProductVariant.countDocuments({
-      stockQuantity: { $lte: 0 }
-    });
+    const [
+      totalOrders,
+      todayOrders,
+      pendingOrders,
+      processingOrders,
+      completedOrders,
+      cancelledOrders,
+      totalCustomers,
+      totalProducts,
+      lowStockCount,
+      outOfStockCount
+    ] = await Promise.all([
+      Order.countDocuments(),
+      Order.countDocuments({ createdAt: { $gte: startOfToday } }),
+      Order.countDocuments({ orderStatus: { $in: ['PENDING', 'CONFIRMED'] } }),
+      Order.countDocuments({
+        orderStatus: { $in: ['PROCESSING', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY'] }
+      }),
+      Order.countDocuments({ orderStatus: 'DELIVERED' }),
+      Order.countDocuments({ orderStatus: 'CANCELLED' }),
+      User.countDocuments({ role: 'customer' }),
+      Product.countDocuments(),
+      ProductVariant.countDocuments({ stockQuantity: { $gt: 0, $lte: 5 } }),
+      ProductVariant.countDocuments({ stockQuantity: { $lte: 0 } })
+    ]);
 
     // Total revenue from confirmed or delivered orders
     const revenueAgg = await Order.aggregate([
@@ -82,15 +94,19 @@ export const getDashboardStats = async (req, res, next) => {
     const recentOrders = await Order.find()
       .sort({ createdAt: -1 })
       .limit(5)
-      .select('orderNumber customerInfo pricing orderStatus paymentMethod createdAt');
+      .select('orderNumber customerInfo pricing orderStatus paymentMethod paymentInfo createdAt');
 
     res.json({
       success: true,
       stats: {
         totalRevenue,
         totalOrders,
+        todayOrders,
         pendingOrders,
+        processingOrders,
         completedOrders,
+        deliveredOrders: completedOrders,
+        cancelledOrders,
         totalCustomers,
         totalProducts,
         lowStockCount,

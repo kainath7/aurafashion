@@ -1,5 +1,7 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+import mongoose from 'mongoose';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import ProductVariant from '../models/ProductVariant.js';
@@ -10,6 +12,12 @@ import Cart from '../models/Cart.js';
 import { getRazorpayInstance, verifyRazorpaySignature } from '../config/razorpay.js';
 import { getIO } from '../sockets/socketHandler.js';
 import { generateOrderTrackingToken, verifyOrderTrackingToken } from '../utils/orderTrackingToken.js';
+import { getDatabaseStatus } from '../config/db.js';
+import {
+  isHostedProductionEnv,
+  normalizeUploadStoragePath,
+  resolveUploadedImageUrl
+} from '../config/urls.js';
 import PDFDocument from 'pdfkit';
 import {
   sendOrderConfirmationEmail,
@@ -23,10 +31,22 @@ import {
 } from '../services/emailService.js';
 
 // Helper to generate unique human-readable order number: AF-YYYYMMDD-XXXX
-const generateOrderNumber = () => {
+const generateOrderNumber = (wide = false) => {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const randomStr = Math.floor(1000 + Math.random() * 9000);
+  const randomStr = wide ? crypto.randomInt(100000, 1000000) : crypto.randomInt(1000, 10000);
   return `AF-${dateStr}-${randomStr}`;
+};
+
+const formatOrderForResponse = (orderDoc, req = null) => {
+  if (!orderDoc) return null;
+  const o = orderDoc.toObject ? orderDoc.toObject() : { ...orderDoc };
+  if (Array.isArray(o.items)) {
+    o.items = o.items.map((item) => ({
+      ...item,
+      productImage: resolveUploadedImageUrl(item.productImage, req, item.productImage || '')
+    }));
+  }
+  return o;
 };
 
 // @desc    Create new order (with stock locking & Razorpay/COD checkout, Guest-friendly)
@@ -34,7 +54,38 @@ const generateOrderNumber = () => {
 // @access  Public / Optional Customer
 export const createOrder = async (req, res, next) => {
   try {
+    // Ensure persistent database readiness before accepting any order
+    if (
+      mongoose.connection.readyState !== 1 ||
+      (isHostedProductionEnv() && getDatabaseStatus().mode === 'in-memory-fallback')
+    ) {
+      return res.status(503).json({
+        success: false,
+        message:
+          'Order service is temporarily unavailable because the primary database is not connected. Please try again shortly.'
+      });
+    }
+
     const { items, customerInfo, shippingAddress, paymentMethod, couponCode } = req.body;
+    const rawIdempotencyKey = req.body?.idempotencyKey || req.get('x-idempotency-key') || '';
+    const cleanIdempotencyKey =
+      typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim()
+        ? rawIdempotencyKey.trim().slice(0, 120)
+        : undefined;
+
+    if (cleanIdempotencyKey) {
+      const existingOrder = await Order.findOne({ idempotencyKey: cleanIdempotencyKey });
+      if (existingOrder) {
+        return res.status(200).json({
+          success: true,
+          deduplicated: true,
+          order: formatOrderForResponse(existingOrder, req),
+          trackingToken: generateOrderTrackingToken(existingOrder),
+          razorpayOrder: null,
+          razorpayKey: process.env.RAZORPAY_KEY_ID || 'rzp_test_AURAFASHION123'
+        });
+      }
+    }
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ success: false, message: 'Your order must contain at least one item' });
@@ -145,7 +196,7 @@ export const createOrder = async (req, res, next) => {
         product: variant.product._id,
         variant: variant._id,
         productName: variant.product.name,
-        productImage: primaryImage,
+        productImage: normalizeUploadStoragePath(primaryImage),
         size: variant.size,
         color: variant.color,
         sku: variant.sku,
@@ -190,32 +241,7 @@ export const createOrder = async (req, res, next) => {
     }
 
     const grandTotal = Math.max(0, itemsTotal + deliveryCharge - discountAmount);
-    const orderNumber = generateOrderNumber();
-
-    // Deduct stock safely and record inventory transactions
-    for (const { variant, qty } of stockDeltasToApply) {
-      const prevStock = variant.stockQuantity;
-      variant.stockQuantity = prevStock - qty;
-      await variant.save();
-
-      await InventoryTransaction.create({
-        product: variant.product._id,
-        variant: variant._id,
-        sku: variant.sku,
-        type: 'PURCHASE',
-        quantityDelta: -qty,
-        previousStock: prevStock,
-        newStock: variant.stockQuantity,
-        reason: `Order ${orderNumber}`,
-        performedBy: req.user?.name || customerName
-      });
-    }
-
-    // If coupon used, increment coupon usedCount
-    if (appliedCoupon) {
-      appliedCoupon.usedCount += 1;
-      await appliedCoupon.save();
-    }
+    let orderNumber = generateOrderNumber();
 
     // Order status initialization
     const initialStatus = paymentMethod === 'COD' ? 'CONFIRMED' : 'PENDING';
@@ -258,52 +284,175 @@ export const createOrder = async (req, res, next) => {
       }
     }
 
-    const order = await Order.create({
-      orderNumber,
-      user: req.user ? req.user._id : null,
-      customerInfo: {
-        name: customerName,
-        email: customerEmail,
-        phone: cleanCustomerPhone
-      },
-      shippingAddress: {
-        fullName: shippingAddress.fullName.trim(),
-        phone: cleanCustomerPhone,
-        houseNo: shippingAddress.houseNo.trim(),
-        street: shippingAddress.street.trim(),
-        area: (shippingAddress.area || '').trim(),
-        landmark: (shippingAddress.landmark || '').trim(),
-        city: shippingAddress.city.trim(),
-        state: shippingAddress.state ? shippingAddress.state.trim() : 'Karnataka',
-        pincode: cleanPincode,
-        deliveryInstructions: shippingAddress.deliveryInstructions || '',
-        latitude: lat,
-        longitude: lng,
-        formattedAddress: shippingAddress.formattedAddress || '',
-        addressSource: ['GPS', 'MANUAL', 'MAP_PICKER'].includes(shippingAddress.addressSource)
-          ? shippingAddress.addressSource
-          : lat && lng
-          ? 'GPS'
-          : 'MANUAL'
-      },
-      items: validatedOrderItems,
-      pricing: {
-        itemsTotal,
-        deliveryCharge,
-        couponCode: appliedCoupon ? appliedCoupon.code : null,
-        discountAmount,
-        grandTotal
-      },
-      paymentMethod,
-      paymentInfo: {
-        razorpayOrderId,
-        status: paymentMethod === 'COD' ? 'PENDING' : 'PENDING'
-      },
-      orderStatus: initialStatus,
-      statusHistory
-    });
+    // Atomic stock deduction & coupon tracking with full rollback on DB write failure
+    const appliedDeltas = [];
+    const createdTxIds = [];
+    let couponIncremented = false;
 
-    // Clear user cart in DB after successful order creation if user exists
+    const rollbackInventoryAndCoupon = async () => {
+      for (const applied of appliedDeltas) {
+        try {
+          await ProductVariant.findByIdAndUpdate(applied.variantId, {
+            $inc: { stockQuantity: applied.qty }
+          });
+        } catch (rbErr) {
+          console.error('[Stock Rollback Error]:', rbErr.message);
+        }
+      }
+      if (createdTxIds.length > 0) {
+        try {
+          await InventoryTransaction.deleteMany({ _id: { $in: createdTxIds } });
+        } catch (txErr) {
+          console.error('[InventoryTx Rollback Error]:', txErr.message);
+        }
+      }
+      if (couponIncremented && appliedCoupon?._id) {
+        try {
+          await Coupon.findByIdAndUpdate(appliedCoupon._id, { $inc: { usedCount: -1 } });
+        } catch (cpErr) {
+          console.error('[Coupon Rollback Error]:', cpErr.message);
+        }
+      }
+    };
+
+    let order = null;
+    try {
+      for (const { variant, qty } of stockDeltasToApply) {
+        const updatedVariant = await ProductVariant.findOneAndUpdate(
+          { _id: variant._id, stockQuantity: { $gte: qty }, isActive: true },
+          { $inc: { stockQuantity: -qty } },
+          { new: true }
+        );
+
+        if (!updatedVariant) {
+          const stockErr = new Error(
+            `Insufficient stock for ${variant.product.name} (${variant.color}, ${variant.size}).`
+          );
+          stockErr.statusCode = 400;
+          throw stockErr;
+        }
+
+        variant.stockQuantity = updatedVariant.stockQuantity;
+        appliedDeltas.push({ variantId: variant._id, qty });
+
+        const tx = await InventoryTransaction.create({
+          product: variant.product._id,
+          variant: variant._id,
+          sku: variant.sku,
+          type: 'PURCHASE',
+          quantityDelta: -qty,
+          previousStock: updatedVariant.stockQuantity + qty,
+          newStock: updatedVariant.stockQuantity,
+          reason: `Order ${orderNumber}`,
+          performedBy: req.user?.name || customerName
+        });
+        createdTxIds.push(tx._id);
+      }
+
+      if (appliedCoupon) {
+        await Coupon.findByIdAndUpdate(appliedCoupon._id, { $inc: { usedCount: 1 } });
+        couponIncremented = true;
+      }
+
+      const orderPayload = {
+        orderNumber,
+        user: req.user ? req.user._id : null,
+        customerInfo: {
+          name: customerName,
+          email: customerEmail,
+          phone: cleanCustomerPhone
+        },
+        shippingAddress: {
+          fullName: shippingAddress.fullName.trim(),
+          phone: cleanCustomerPhone,
+          houseNo: shippingAddress.houseNo.trim(),
+          street: shippingAddress.street.trim(),
+          area: (shippingAddress.area || '').trim(),
+          landmark: (shippingAddress.landmark || '').trim(),
+          city: shippingAddress.city.trim(),
+          state: shippingAddress.state ? shippingAddress.state.trim() : 'Karnataka',
+          pincode: cleanPincode,
+          deliveryInstructions: shippingAddress.deliveryInstructions || '',
+          latitude: lat,
+          longitude: lng,
+          formattedAddress: shippingAddress.formattedAddress || '',
+          addressSource: ['GPS', 'MANUAL', 'MAP_PICKER'].includes(shippingAddress.addressSource)
+            ? shippingAddress.addressSource
+            : lat && lng
+            ? 'GPS'
+            : 'MANUAL'
+        },
+        items: validatedOrderItems,
+        pricing: {
+          itemsTotal,
+          deliveryCharge,
+          couponCode: appliedCoupon ? appliedCoupon.code : null,
+          discountAmount,
+          grandTotal
+        },
+        paymentMethod,
+        paymentInfo: {
+          razorpayOrderId,
+          status: 'PENDING'
+        },
+        orderStatus: initialStatus,
+        statusHistory,
+        ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {})
+      };
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          order = await Order.create(orderPayload);
+          break;
+        } catch (createErr) {
+          const isOrderNumCollision =
+            createErr?.code === 11000 &&
+            createErr?.keyPattern &&
+            Object.prototype.hasOwnProperty.call(createErr.keyPattern, 'orderNumber');
+          if (isOrderNumCollision && attempt < 2) {
+            orderNumber = generateOrderNumber(true);
+            orderPayload.orderNumber = orderNumber;
+            continue;
+          }
+          const isIdempotencyCollision =
+            createErr?.code === 11000 &&
+            cleanIdempotencyKey &&
+            createErr?.keyPattern &&
+            Object.prototype.hasOwnProperty.call(createErr.keyPattern, 'idempotencyKey');
+          if (isIdempotencyCollision) {
+            const existingOrder = await Order.findOne({ idempotencyKey: cleanIdempotencyKey });
+            if (existingOrder) {
+              await rollbackInventoryAndCoupon();
+              return res.status(200).json({
+                success: true,
+                deduplicated: true,
+                order: formatOrderForResponse(existingOrder, req),
+                trackingToken: generateOrderTrackingToken(existingOrder),
+                razorpayOrder: null,
+                razorpayKey: process.env.RAZORPAY_KEY_ID || 'rzp_test_AURAFASHION123'
+              });
+            }
+          }
+          throw createErr;
+        }
+      }
+    } catch (persistErr) {
+      await rollbackInventoryAndCoupon();
+      if (persistErr?.statusCode) {
+        res.status(persistErr.statusCode);
+      }
+      throw persistErr;
+    }
+
+    if (!order || !order._id) {
+      await rollbackInventoryAndCoupon();
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to persist order in database. No charges or confirmation were recorded.'
+      });
+    }
+
+    // Clear user cart in DB ONLY after database confirms order persistence
     if (req.user) {
       await Cart.findOneAndUpdate({ user: req.user._id }, { items: [], coupon: null });
     }
@@ -316,8 +465,11 @@ export const createOrder = async (req, res, next) => {
           orderId: order._id,
           orderNumber: order.orderNumber,
           customerName: order.customerInfo.name,
+          customerEmail: order.customerInfo.email,
           grandTotal: order.pricing.grandTotal,
           paymentMethod: order.paymentMethod,
+          orderStatus: order.orderStatus,
+          itemsCount: order.items.length,
           createdAt: order.createdAt
         });
       }
@@ -325,7 +477,7 @@ export const createOrder = async (req, res, next) => {
       console.warn('[Socket Error]:', socketErr.message);
     }
 
-    // Asynchronous Email Notifications (Customer Confirmation & Admin Alert)
+    // Trigger confirmation email ONLY after database confirmed order creation
     try {
       sendOrderConfirmationEmail(order).catch((e) => console.warn('[Email Warning]:', e.message));
       sendAdminNewOrderAlert(order).catch((e) => console.warn('[Email Warning]:', e.message));
@@ -346,7 +498,8 @@ export const createOrder = async (req, res, next) => {
 
     res.status(201).json({
       success: true,
-      order,
+      order: formatOrderForResponse(order, req),
+      trackingToken: generateOrderTrackingToken(order),
       razorpayOrder: razorpayOrderDetails,
       razorpayKey: process.env.RAZORPAY_KEY_ID || 'rzp_test_AURAFASHION123'
     });
@@ -432,14 +585,15 @@ export const verifyPayment = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Payment verified and order confirmed successfully',
-      order
+      order: formatOrderForResponse(order, req),
+      trackingToken: generateOrderTrackingToken(order)
     });
   } catch (error) {
     next(error);
   }
 };
 
-const formatTrackedOrderProjection = (order) => ({
+const formatTrackedOrderProjection = (order, req = null) => ({
   _id: order._id,
   orderNumber: order.orderNumber,
   createdAt: order.createdAt,
@@ -462,7 +616,15 @@ const formatTrackedOrderProjection = (order) => ({
     pincode: order.shippingAddress?.pincode,
     addressSource: order.shippingAddress?.addressSource
   },
-  items: order.items,
+  items: Array.isArray(order.items)
+    ? order.items.map((item) => {
+        const i = item.toObject ? item.toObject() : { ...item };
+        return {
+          ...i,
+          productImage: resolveUploadedImageUrl(i.productImage, req, i.productImage || '')
+        };
+      })
+    : [],
   pricing: order.pricing
 });
 
@@ -533,7 +695,7 @@ export const trackOrder = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       trackingToken: generateOrderTrackingToken(order),
-      order: formatTrackedOrderProjection(order)
+      order: formatTrackedOrderProjection(order, req)
     });
   } catch (error) {
     next(error);
@@ -579,7 +741,7 @@ export const trackOrderById = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      order: formatTrackedOrderProjection(order)
+      order: formatTrackedOrderProjection(order, req)
     });
   } catch (error) {
     next(error);
@@ -598,7 +760,7 @@ export const getMyOrders = async (req, res, next) => {
     res.json({
       success: true,
       count: orders.length,
-      orders
+      orders: orders.map((o) => formatOrderForResponse(o, req))
     });
   } catch (error) {
     next(error);
@@ -622,7 +784,8 @@ export const getOrderById = async (req, res, next) => {
 
     res.json({
       success: true,
-      order
+      order: formatOrderForResponse(order, req),
+      trackingToken: generateOrderTrackingToken(order)
     });
   } catch (error) {
     next(error);
@@ -681,6 +844,27 @@ export const cancelMyOrder = async (req, res, next) => {
 
     await order.save();
 
+    try {
+      const io = getIO();
+      if (io) {
+        io.to(`order_${order._id}`).emit('status_change', {
+          orderId: order._id,
+          orderNumber: order.orderNumber,
+          status: order.orderStatus,
+          paymentStatus: order.paymentInfo?.status,
+          trackingNumber: order.trackingNumber,
+          statusHistory: order.statusHistory,
+          comment: reason || 'Cancelled by customer'
+        });
+        io.to('admin_room').emit('order_status_updated', {
+          orderId: order._id,
+          orderNumber: order.orderNumber,
+          orderStatus: order.orderStatus,
+          paymentStatus: order.paymentInfo?.status
+        });
+      }
+    } catch (e) {}
+
     // Dispatch cancellation emails to customer and admin
     sendOrderCancelledEmail(order, reason).catch((e) => console.warn('[Cancel Email Warning]:', e.message));
     sendAdminOrderCancelledAlert(order, reason).catch((e) => console.warn('[Cancel Alert Warning]:', e.message));
@@ -688,7 +872,7 @@ export const cancelMyOrder = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Order cancelled and inventory restored successfully',
-      order
+      order: formatOrderForResponse(order, req)
     });
   } catch (error) {
     next(error);
@@ -700,24 +884,65 @@ export const cancelMyOrder = async (req, res, next) => {
 // @access  Private (Admin)
 export const adminGetAllOrders = async (req, res, next) => {
   try {
-    const { status, paymentStatus, keyword, page = 1, limit = 20 } = req.query;
+    const {
+      status,
+      paymentStatus,
+      paymentMethod,
+      keyword,
+      date,
+      startDate,
+      endDate,
+      page = 1,
+      limit = 20
+    } = req.query;
     const query = {};
 
     if (status) query.orderStatus = status;
     if (paymentStatus) query['paymentInfo.status'] = paymentStatus;
+    if (paymentMethod) query.paymentMethod = paymentMethod;
 
-    if (keyword) {
-      query.$or = [
-        { orderNumber: { $regex: keyword, $options: 'i' } },
-        { 'customerInfo.name': { $regex: keyword, $options: 'i' } },
-        { 'customerInfo.email': { $regex: keyword, $options: 'i' } },
-        { 'customerInfo.phone': { $regex: keyword, $options: 'i' } },
-        { 'shippingAddress.city': { $regex: keyword, $options: 'i' } }
-      ];
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      query.createdAt = {
+        $gte: new Date(`${date}T00:00:00.000Z`),
+        $lte: new Date(`${date}T23:59:59.999Z`)
+      };
+    } else if (startDate || endDate) {
+      const range = {};
+      if (startDate && !Number.isNaN(Date.parse(startDate))) {
+        range.$gte = new Date(startDate);
+      }
+      if (endDate && !Number.isNaN(Date.parse(endDate))) {
+        const end = new Date(endDate);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+          end.setUTCHours(23, 59, 59, 999);
+        }
+        range.$lte = end;
+      }
+      if (Object.keys(range).length > 0) {
+        query.createdAt = range;
+      }
     }
 
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const limitNum = Math.max(1, parseInt(limit, 10));
+    if (keyword && typeof keyword === 'string' && keyword.trim()) {
+      const trimmed = keyword.trim();
+      const regexFilter = { $regex: escapeRegex(trimmed), $options: 'i' };
+      const orClauses = [
+        { orderNumber: regexFilter },
+        { 'customerInfo.name': regexFilter },
+        { 'customerInfo.email': regexFilter },
+        { 'customerInfo.phone': regexFilter },
+        { 'shippingAddress.fullName': regexFilter },
+        { 'shippingAddress.phone': regexFilter },
+        { 'shippingAddress.city': regexFilter }
+      ];
+      if (/^[0-9a-fA-F]{24}$/.test(trimmed)) {
+        orClauses.push({ _id: trimmed });
+      }
+      query.$or = orClauses;
+    }
+
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
     const totalOrders = await Order.countDocuments(query);
@@ -731,8 +956,26 @@ export const adminGetAllOrders = async (req, res, next) => {
       count: orders.length,
       totalOrders,
       currentPage: pageNum,
-      totalPages: Math.ceil(totalOrders / limitNum),
-      orders
+      totalPages: Math.max(1, Math.ceil(totalOrders / limitNum)),
+      orders: orders.map((o) => formatOrderForResponse(o, req))
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Admin: get single order details
+// @route   GET /api/orders/admin/:id
+// @access  Private (Admin)
+export const adminGetOrderById = async (req, res, next) => {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+    res.json({
+      success: true,
+      order: formatOrderForResponse(order, req)
     });
   } catch (error) {
     next(error);
@@ -800,7 +1043,9 @@ export const adminUpdateOrderStatus = async (req, res, next) => {
     }
 
     order.orderStatus = status;
-    if (trackingNumber) order.trackingNumber = trackingNumber;
+    if (typeof trackingNumber === 'string' && trackingNumber.trim()) {
+      order.trackingNumber = trackingNumber.trim();
+    }
 
     order.statusHistory.push({
       status,
@@ -819,13 +1064,16 @@ export const adminUpdateOrderStatus = async (req, res, next) => {
           orderId: order._id,
           orderNumber: order.orderNumber,
           status: order.orderStatus,
+          paymentStatus: order.paymentInfo?.status,
           trackingNumber: order.trackingNumber,
+          statusHistory: order.statusHistory,
           comment: comment || ''
         });
         io.to('admin_room').emit('order_status_updated', {
           orderId: order._id,
           orderNumber: order.orderNumber,
-          orderStatus: order.orderStatus
+          orderStatus: order.orderStatus,
+          paymentStatus: order.paymentInfo?.status
         });
       }
     } catch (e) {}
@@ -856,7 +1104,7 @@ export const adminUpdateOrderStatus = async (req, res, next) => {
     res.json({
       success: true,
       message: `Order status updated to ${status}`,
-      order
+      order: formatOrderForResponse(order, req)
     });
   } catch (error) {
     next(error);
@@ -865,7 +1113,7 @@ export const adminUpdateOrderStatus = async (req, res, next) => {
 
 // @desc    Download / stream printable PDF tax invoice
 // @route   GET /api/orders/:id/invoice
-// @access  Private (Customer or Admin)
+// @access  Private (Customer, Admin, Guest Order, or Signed Tracking Token)
 export const generateOrderInvoice = async (req, res, next) => {
   try {
     const order = await Order.findById(req.params.id);
@@ -873,10 +1121,13 @@ export const generateOrderInvoice = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Order not found' });
     }
 
-    // Permission check (owner, admin, or valid signed email tracking token)
+    // Permission check (admin, owner, guest order without user, or valid signed email tracking token)
     const token = typeof req.query.token === 'string' ? req.query.token : '';
     const hasValidToken = verifyOrderTrackingToken(order, token);
-    if (!hasValidToken && req.user && order.user && order.user.toString() !== req.user._id.toString()) {
+    const isAdmin = Boolean(req.admin);
+    const isOwner = Boolean(req.user && order.user && order.user.toString() === req.user._id.toString());
+    const isGuestOrder = !order.user;
+    if (!isAdmin && !hasValidToken && !isOwner && !(isGuestOrder && !req.user)) {
       return res.status(403).json({ success: false, message: 'Unauthorized' });
     }
 

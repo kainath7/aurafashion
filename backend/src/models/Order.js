@@ -136,6 +136,7 @@ const orderSchema = new mongoose.Schema(
     },
     statusHistory: [statusHistorySchema],
     trackingNumber: { type: String, default: '' },
+    idempotencyKey: { type: String, trim: true, default: undefined },
     notes: { type: String, default: '' },
     sentEmails: [
       {
@@ -150,5 +151,10 @@ const orderSchema = new mongoose.Schema(
     timestamps: true
   }
 );
+
+orderSchema.index({ createdAt: -1 });
+orderSchema.index({ orderStatus: 1, createdAt: -1 });
+orderSchema.index({ paymentMethod: 1, createdAt: -1 });
+orderSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 export default mongoose.model('Order', orderSchema);

@@ -150,7 +150,14 @@ export const OrderTrackingPage: React.FC = () => {
             ? {
                 ...prev,
                 orderStatus: data.status,
-                trackingNumber: data.trackingNumber || prev.trackingNumber
+                trackingNumber: data.trackingNumber || prev.trackingNumber,
+                ...(data.paymentStatus
+                  ? {
+                      paymentStatus: data.paymentStatus,
+                      paymentInfo: { ...prev.paymentInfo, status: data.paymentStatus }
+                    }
+                  : {}),
+                ...(Array.isArray(data.statusHistory) ? { statusHistory: data.statusHistory } : {})
               }
             : null
         );

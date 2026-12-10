@@ -109,3 +109,32 @@ export const protectAdmin = async (req, res, next) => {
     });
   }
 };
+
+// Optional Admin Token (for endpoints shared with Customer/Guest, e.g. Tax Invoice download)
+export const optionalAdmin = async (req, res, next) => {
+  let token;
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    token = req.headers.authorization.split(' ')[1];
+  }
+
+  if (!token) {
+    req.admin = null;
+    return next();
+  }
+
+  try {
+    const decoded = jwt.verify(
+      token,
+      process.env.JWT_SECRET || 'aura_fashion_super_secret_jwt_key_2026_secure'
+    );
+    if (decoded.type === 'admin') {
+      const admin = await Admin.findById(decoded.id);
+      req.admin = admin && admin.isActive ? admin : null;
+    } else {
+      req.admin = null;
+    }
+  } catch {
+    req.admin = null;
+  }
+  next();
+};

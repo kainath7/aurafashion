@@ -1343,4 +1343,176 @@ describe('Aura Fashion E-Commerce Backend Test Suite', () => {
       'https://aurafashion.onrender.com/uploads/1796878469078-213128599.webp'
     );
   });
+
+  test('33. Order Idempotency, Multi-Customer Persistence, Admin Sync Filters, Exports & Stats', async () => {
+    // Place an order as a second customer account with explicit idempotency key
+    const cust2Res = await request.post('/api/auth/register').send({
+      name: 'Rohan Verma',
+      email: 'rohan.verma@example.com',
+      password: 'Customer@2026',
+      phone: '9845098765'
+    });
+    assert.equal(cust2Res.status, 201);
+    const cust2Token = cust2Res.body.token;
+
+    const variantBefore = await ProductVariant.findById(variantId);
+    const stockBefore = variantBefore.stockQuantity;
+    const idempKey = `idem_${Date.now()}_rohan`;
+
+    const orderPayload = {
+      items: [{ variantId, quantity: 1 }],
+      shippingAddress: {
+        fullName: 'Rohan Verma',
+        phone: '9845098765',
+        houseNo: '18, Lavelle Road',
+        street: 'Ashok Nagar',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        pincode: '560001'
+      },
+      paymentMethod: 'COD',
+      idempotencyKey: idempKey
+    };
+
+    const firstOrderRes = await request
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${cust2Token}`)
+      .send(orderPayload);
+    assert.equal(firstOrderRes.status, 201);
+    assert.equal(firstOrderRes.body.success, true);
+    assert.ok(firstOrderRes.body.trackingToken);
+    const rohanOrderId = firstOrderRes.body.order._id;
+
+    // Duplicate retry with identical idempotency key must NOT create a second order or double-deduct stock
+    const dupOrderRes = await request
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${cust2Token}`)
+      .send(orderPayload);
+    assert.equal(dupOrderRes.status, 200);
+    assert.equal(dupOrderRes.body.deduplicated, true);
+    assert.equal(dupOrderRes.body.order._id, rohanOrderId);
+
+    const variantAfter = await ProductVariant.findById(variantId);
+    assert.equal(variantAfter.stockQuantity, stockBefore - 1);
+
+    // Admin Orders API retrieves all orders, supports ObjectId/keyword/paymentMethod/date filters & single order endpoint
+    const adminAllRes = await request
+      .get('/api/orders/admin/all?paymentMethod=COD&keyword=rohan')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminAllRes.status, 200);
+    assert.ok(adminAllRes.body.orders.some((o) => o._id === rohanOrderId));
+
+    const adminByIdSearch = await request
+      .get(`/api/orders/admin/all?keyword=${rohanOrderId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminByIdSearch.status, 200);
+    assert.equal(adminByIdSearch.body.orders.length, 1);
+
+    const adminSingleRes = await request
+      .get(`/api/orders/admin/${rohanOrderId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminSingleRes.status, 200);
+    assert.equal(adminSingleRes.body.order.customerInfo.email, 'rohan.verma@example.com');
+
+    // Admin status update -> visible in DB, Admin API & Customer tracking API
+    const shipUpdateRes = await request
+      .put(`/api/orders/admin/${rohanOrderId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'PROCESSING', comment: 'Tailoring quality check in progress' });
+    assert.equal(shipUpdateRes.status, 200);
+    assert.equal(shipUpdateRes.body.order.orderStatus, 'PROCESSING');
+
+    const trackUpdatedRes = await request.get(
+      `/api/orders/track/${rohanOrderId}?token=${encodeURIComponent(firstOrderRes.body.trackingToken)}`
+    );
+    assert.equal(trackUpdatedRes.status, 200);
+    assert.equal(trackUpdatedRes.body.order.orderStatus, 'PROCESSING');
+    assert.ok(trackUpdatedRes.body.order.statusHistory.some((h) => h.status === 'PROCESSING'));
+
+    // Admin authenticated PDF Invoice & Excel Export work cleanly
+    const adminInvoiceRes = await request
+      .get(`/api/orders/${rohanOrderId}/invoice`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(adminInvoiceRes.status, 200);
+    assert.equal(adminInvoiceRes.header['content-type'], 'application/pdf');
+
+    const exportOrdersRes = await request
+      .get('/api/reports/export/orders')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(exportOrdersRes.status, 200);
+    assert.ok(
+      exportOrdersRes.header['content-type'].includes(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      )
+    );
+
+    // Dashboard stats reflect today's orders, processing count & exclude cancelled revenue
+    const statsBeforeCancel = await request
+      .get('/api/reports/dashboard-stats')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(statsBeforeCancel.status, 200);
+    assert.ok(statsBeforeCancel.body.stats.todayOrders >= 2);
+    assert.ok(statsBeforeCancel.body.stats.processingOrders >= 1);
+    const revenueBeforeCancel = statsBeforeCancel.body.stats.totalRevenue;
+
+    // Cancel Rohan's order -> revenue decreases and cancelledOrders increments
+    await request
+      .put(`/api/orders/admin/${rohanOrderId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'CANCELLED', comment: 'Test cancellation' });
+
+    const statsAfterCancel = await request
+      .get('/api/reports/dashboard-stats')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(statsAfterCancel.status, 200);
+    assert.ok(statsAfterCancel.body.stats.cancelledOrders >= 1);
+    assert.ok(statsAfterCancel.body.stats.totalRevenue < revenueBeforeCancel);
+  });
+
+  test('34. Simulated Database Write Failure Rolls Back Stock & Prevents False Confirmation/Emails', async () => {
+    const variantBefore = await ProductVariant.findById(variantId);
+    const stockBefore = variantBefore.stockQuantity;
+    const totalOrdersBefore = await Order.countDocuments();
+
+    const originalCreate = Order.create.bind(Order);
+    Order.create = async () => {
+      throw new Error('Simulated MongoDB write failure');
+    };
+
+    try {
+      const failRes = await request.post('/api/orders').send({
+        items: [{ variantId, quantity: 2 }],
+        customerInfo: {
+          name: 'Failure Test User',
+          email: 'dbfail.test@example.com',
+          phone: '9845000001'
+        },
+        shippingAddress: {
+          fullName: 'Failure Test User',
+          phone: '9845000001',
+          houseNo: '101',
+          street: 'MG Road',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          pincode: '560001'
+        },
+        paymentMethod: 'COD'
+      });
+
+      assert.equal(failRes.status, 500);
+      assert.equal(failRes.body.success, false);
+    } finally {
+      Order.create = originalCreate;
+    }
+
+    // Confirm no stray order saved, stock was rolled back completely, and no confirmation email logged
+    const totalOrdersAfter = await Order.countDocuments();
+    assert.equal(totalOrdersAfter, totalOrdersBefore);
+    const variantAfter = await ProductVariant.findById(variantId);
+    assert.equal(variantAfter.stockQuantity, stockBefore);
+    const strayOrder = await Order.findOne({ 'customerInfo.email': 'dbfail.test@example.com' });
+    assert.equal(strayOrder, null);
+    const emailLogsForFailed = await EmailLog.find({ recipient: 'dbfail.test@example.com' });
+    assert.equal(emailLogsForFailed.length, 0);
+  });
 });
