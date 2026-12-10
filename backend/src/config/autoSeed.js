@@ -6,10 +6,34 @@ import ProductVariant from '../models/ProductVariant.js';
 import StoreSettings from '../models/StoreSettings.js';
 import Banner from '../models/Banner.js';
 import Coupon from '../models/Coupon.js';
+import Order from '../models/Order.js';
+import Cart from '../models/Cart.js';
+import EmailLog from '../models/EmailLog.js';
 import InventoryTransaction from '../models/InventoryTransaction.js';
+
+const ALL_MODELS = [
+  Admin,
+  Banner,
+  Cart,
+  Category,
+  Coupon,
+  EmailLog,
+  InventoryTransaction,
+  Order,
+  Product,
+  ProductVariant,
+  StoreSettings,
+  User
+];
+
+export const ensureAllCollectionsAndIndexes = async () => {
+  await Promise.all(ALL_MODELS.map((Model) => Model.init()));
+};
 
 export const ensureInitialData = async () => {
   try {
+    // 0. Ensure every schema collection and index exists in MongoDB
+    await ensureAllCollectionsAndIndexes();
     // 1. Ensure Super Administrator exists with correct verified email
     const targetAdminEmail = (process.env.ADMIN_EMAIL || 'shoppe.aurafashion@gmail.com').toLowerCase();
     const adminCount = await Admin.countDocuments();

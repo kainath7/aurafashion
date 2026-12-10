@@ -34,6 +34,7 @@ import {
   passwordResetTemplate
 } from '../src/services/emailTemplates.js';
 import { isAllowedOrigin } from '../src/config/cors.js';
+import { ensureAllCollectionsAndIndexes } from '../src/config/autoSeed.js';
 import crypto from 'crypto';
 
 let mongoServer;
@@ -1269,5 +1270,25 @@ describe('Aura Fashion E-Commerce Backend Test Suite', () => {
     assert.equal(regPhoneTrackRes.body.order.orderNumber, ownedOrderDoc.orderNumber);
     assert.ok(regPhoneTrackRes.body.trackingToken);
     assert.equal(regPhoneTrackRes.body.order.paymentInfo.status, ownedOrderDoc.paymentInfo.status);
+
+    // 31d: Ensure all 12 model collections and indexes initialize cleanly
+    await ensureAllCollectionsAndIndexes();
+    const collections = (await mongoose.connection.db.listCollections().toArray()).map((c) => c.name);
+    for (const expectedCol of [
+      'admins',
+      'banners',
+      'carts',
+      'categories',
+      'coupons',
+      'emaillogs',
+      'inventorytransactions',
+      'orders',
+      'products',
+      'productvariants',
+      'storesettings',
+      'users'
+    ]) {
+      assert.ok(collections.includes(expectedCol), `Missing collection ${expectedCol}`);
+    }
   });
 });
