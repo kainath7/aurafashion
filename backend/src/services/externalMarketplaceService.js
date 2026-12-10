@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import dns from 'dns/promises';
 import net from 'net';
+import { normalizeUploadStoragePath, resolveUploadedImageUrl } from '../config/urls.js';
 
 export const ALLOWED_MARKETPLACES = ['Amazon', 'Meesho', 'Flipkart', 'Myntra', 'Custom Store'];
 
@@ -66,21 +67,8 @@ export const isValidExternalImageRef = (value) => {
 /**
  * Normalizes a non-empty external image URL/path while preserving empty values (never injecting unrelated fallbacks).
  */
-export const normalizeOptionalImageRef = (url, req = null) => {
-  if (!url || typeof url !== 'string' || !url.trim()) {
-    return '';
-  }
-  const trimmed = url.trim();
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    return trimmed;
-  }
-  const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  const baseUrl = (
-    process.env.BACKEND_URL ||
-    (req ? `${req.protocol}://${req.get('host')}` : 'http://localhost:5000')
-  ).replace(/\/+$/, '');
-  return `${baseUrl}${cleanPath}`;
-};
+export const normalizeOptionalImageRef = (url, req = null) =>
+  resolveUploadedImageUrl(url, req, '');
 
 /**
  * Detects marketplace name from a valid product URL hostname.
@@ -802,7 +790,7 @@ export const processExternalShoppingLinksInput = async (
       productUrl,
       productTitle:
         typeof item.productTitle === 'string' ? item.productTitle.trim().slice(0, 200) : '',
-      productImage,
+      productImage: normalizeUploadStoragePath(productImage),
       productImagePublicId,
       customLabel:
         typeof item.customLabel === 'string' ? item.customLabel.trim().slice(0, 60) : '',

@@ -1,6 +1,15 @@
 import Banner from '../models/Banner.js';
 import { uploadToCloudinary } from '../config/cloudinary.js';
 import { broadcastEvent } from '../sockets/socketHandler.js';
+import { normalizeUploadStoragePath, resolveUploadedImageUrl } from '../config/urls.js';
+
+const formatBannerForResponse = (bannerDoc, req = null) => {
+  const b = bannerDoc.toObject ? bannerDoc.toObject() : { ...bannerDoc };
+  if (b.imageUrl) {
+    b.imageUrl = resolveUploadedImageUrl(b.imageUrl, req, b.imageUrl);
+  }
+  return b;
+};
 
 // @desc    Get active banners (for homepage / promotions)
 // @route   GET /api/banners
@@ -11,7 +20,8 @@ export const getActiveBanners = async (req, res, next) => {
     const filter = { isActive: true };
     if (position) filter.position = position;
 
-    const banners = await Banner.find(filter).sort({ displayOrder: 1, createdAt: -1 });
+    const rawBanners = await Banner.find(filter).sort({ displayOrder: 1, createdAt: -1 });
+    const banners = rawBanners.map((b) => formatBannerForResponse(b, req));
 
     res.json({
       success: true,
@@ -27,7 +37,8 @@ export const getActiveBanners = async (req, res, next) => {
 // @access  Private (Admin)
 export const adminGetAllBanners = async (req, res, next) => {
   try {
-    const banners = await Banner.find().sort({ displayOrder: 1, createdAt: -1 });
+    const rawBanners = await Banner.find().sort({ displayOrder: 1, createdAt: -1 });
+    const banners = rawBanners.map((b) => formatBannerForResponse(b, req));
     res.json({
       success: true,
       banners
@@ -44,7 +55,7 @@ export const createBanner = async (req, res, next) => {
   try {
     const { title, subtitle, linkUrl, buttonText, position, displayOrder, isActive } = req.body;
 
-    let imageUrl = req.body.imageUrl || '';
+    let imageUrl = normalizeUploadStoragePath(req.body.imageUrl || '');
     let public_id = '';
 
     if (req.file) {
@@ -69,11 +80,12 @@ export const createBanner = async (req, res, next) => {
       isActive: isActive !== undefined ? isActive === 'true' || isActive === true : true
     });
 
-    broadcastEvent('banner_updated', banner);
+    const formatted = formatBannerForResponse(banner, req);
+    broadcastEvent('banner_updated', formatted);
 
     res.status(201).json({
       success: true,
-      banner
+      banner: formatted
     });
   } catch (error) {
     next(error);
@@ -105,16 +117,17 @@ export const updateBanner = async (req, res, next) => {
       banner.imageUrl = uploadResult.url;
       banner.public_id = uploadResult.public_id;
     } else if (req.body.imageUrl) {
-      banner.imageUrl = req.body.imageUrl;
+      banner.imageUrl = normalizeUploadStoragePath(req.body.imageUrl);
     }
 
     await banner.save();
 
-    broadcastEvent('banner_updated', banner);
+    const formatted = formatBannerForResponse(banner, req);
+    broadcastEvent('banner_updated', formatted);
 
     res.json({
       success: true,
-      banner
+      banner: formatted
     });
   } catch (error) {
     next(error);

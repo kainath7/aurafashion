@@ -30,6 +30,9 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 
+// Trust reverse proxy headers (Render / Cloudflare) so req.protocol reflects HTTPS
+app.set('trust proxy', 1);
+
 // Security and headers
 app.use(
   helmet({

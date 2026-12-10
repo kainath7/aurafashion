@@ -50,10 +50,9 @@ export const uploadToCloudinary = async (fileBuffer, folder = 'aura_fashion') =>
   const filePath = path.join(uploadsDir, filename);
   fs.writeFileSync(filePath, fileBuffer);
 
-  const backendBase = (process.env.BACKEND_URL || 'http://localhost:5000').replace(/\/+$/, '');
-
+  // Persist a portable relative /uploads path so all environments resolve against the live backend origin
   return {
-    url: `${backendBase}/uploads/${filename}`,
+    url: `/uploads/${filename}`,
     public_id: `local_${filename}`,
     isLocalFallback: true
   };

@@ -1,6 +1,21 @@
 import Category from '../models/Category.js';
 import { uploadToCloudinary } from '../config/cloudinary.js';
 import { broadcastEvent } from '../sockets/socketHandler.js';
+import { normalizeUploadStoragePath, resolveUploadedImageUrl } from '../config/urls.js';
+
+const formatCategoryForResponse = (categoryDoc, req = null) => {
+  const c = categoryDoc.toObject ? categoryDoc.toObject() : { ...categoryDoc };
+  if (c.image?.url) {
+    c.image = {
+      ...c.image,
+      url: resolveUploadedImageUrl(c.image.url, req, '')
+    };
+  }
+  if (Array.isArray(c.subcategories)) {
+    c.subcategories = c.subcategories.map((sub) => formatCategoryForResponse(sub, req));
+  }
+  return c;
+};
 
 // Helper to slugify category names
 const slugify = (text) => {
@@ -21,9 +36,11 @@ export const getCategories = async (req, res, next) => {
     const { includeInactive } = req.query;
     const filter = includeInactive === 'true' ? {} : { isActive: true };
 
-    const categories = await Category.find(filter)
+    const rawCategories = await Category.find(filter)
       .populate('parentCategory', 'name slug')
       .sort({ displayOrder: 1, name: 1 });
+
+    const categories = rawCategories.map((cat) => formatCategoryForResponse(cat, req));
 
     // Build hierarchy: root categories with their subcategories attached
     const rootCategories = categories.filter((cat) => !cat.parentCategory);
@@ -34,7 +51,7 @@ export const getCategories = async (req, res, next) => {
         (sub) => sub.parentCategory._id.toString() === root._id.toString()
       );
       return {
-        ...root.toObject(),
+        ...root,
         subcategories: children
       };
     });
@@ -73,10 +90,13 @@ export const getCategoryByIdOrSlug = async (req, res, next) => {
 
     res.json({
       success: true,
-      category: {
-        ...category.toObject(),
-        subcategories
-      }
+      category: formatCategoryForResponse(
+        {
+          ...category.toObject(),
+          subcategories
+        },
+        req
+      )
     });
   } catch (error) {
     next(error);
@@ -109,7 +129,7 @@ export const createCategory = async (req, res, next) => {
         public_id: uploadResult.public_id
       };
     } else if (req.body.imageUrl) {
-      image = { url: req.body.imageUrl, public_id: '' };
+      image = { url: normalizeUploadStoragePath(req.body.imageUrl), public_id: '' };
     }
 
     const category = await Category.create({
@@ -122,11 +142,12 @@ export const createCategory = async (req, res, next) => {
       image
     });
 
-    broadcastEvent('category_created', category);
+    const formatted = formatCategoryForResponse(category, req);
+    broadcastEvent('category_created', formatted);
 
     res.status(201).json({
       success: true,
-      category
+      category: formatted
     });
   } catch (error) {
     next(error);
@@ -161,16 +182,17 @@ export const updateCategory = async (req, res, next) => {
         public_id: uploadResult.public_id
       };
     } else if (req.body.imageUrl) {
-      category.image = { url: req.body.imageUrl, public_id: '' };
+      category.image = { url: normalizeUploadStoragePath(req.body.imageUrl), public_id: '' };
     }
 
     await category.save();
 
-    broadcastEvent('category_updated', category);
+    const formatted = formatCategoryForResponse(category, req);
+    broadcastEvent('category_updated', formatted);
 
     res.json({
       success: true,
-      category
+      category: formatted
     });
   } catch (error) {
     next(error);

@@ -21,7 +21,9 @@ import {
 } from '../src/services/externalMarketplaceService.js';
 import {
   assertNoLocalhostInProductionEmail,
-  getFrontendUrl
+  getFrontendUrl,
+  normalizeUploadStoragePath,
+  resolveUploadedImageUrl
 } from '../src/config/urls.js';
 import { generateOrderTrackingToken } from '../src/utils/orderTrackingToken.js';
 import {
@@ -1290,5 +1292,55 @@ describe('Aura Fashion E-Commerce Backend Test Suite', () => {
     ]) {
       assert.ok(collections.includes(expectedCol), `Missing collection ${expectedCol}`);
     }
+  });
+
+  test('32. Upload Image URL Resolution & Legacy Localhost Mixed-Content Rewrite', async () => {
+    const legacyUrl = 'http://localhost:5000/uploads/1796878469078-213128599.webp';
+    assert.equal(normalizeUploadStoragePath(legacyUrl), '/uploads/1796878469078-213128599.webp');
+
+    const mockReq = {
+      protocol: 'http',
+      get: (header) => {
+        const key = header.toLowerCase();
+        if (key === 'x-forwarded-proto') return 'https';
+        if (key === 'host') return 'aurafashion.onrender.com';
+        return '';
+      }
+    };
+
+    const resolvedFromLegacy = resolveUploadedImageUrl(legacyUrl, mockReq);
+    assert.equal(
+      resolvedFromLegacy,
+      'https://aurafashion.onrender.com/uploads/1796878469078-213128599.webp'
+    );
+
+    // Product storing legacy http://localhost:5000/uploads/... heals automatically on read
+    await Product.updateOne(
+      { _id: productId },
+      {
+        $push: {
+          images: {
+            url: legacyUrl,
+            public_id: 'local_1796878469078-213128599.webp',
+            isPrimary: false,
+            altText: 'Legacy Localhost Upload'
+          }
+        }
+      }
+    );
+
+    const productRes = await request
+      .get(`/api/products/${productId}`)
+      .set('Host', 'aurafashion.onrender.com')
+      .set('X-Forwarded-Proto', 'https');
+    assert.equal(productRes.status, 200);
+    const healedImg = productRes.body.product.images.find((i) =>
+      i.url.includes('1796878469078-213128599.webp')
+    );
+    assert.ok(healedImg);
+    assert.equal(
+      healedImg.url,
+      'https://aurafashion.onrender.com/uploads/1796878469078-213128599.webp'
+    );
   });
 });

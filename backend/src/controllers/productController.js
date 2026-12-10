@@ -4,6 +4,7 @@ import Category from '../models/Category.js';
 import InventoryTransaction from '../models/InventoryTransaction.js';
 import { uploadToCloudinary, deleteFromCloudinary } from '../config/cloudinary.js';
 import { broadcastEvent } from '../sockets/socketHandler.js';
+import { normalizeUploadStoragePath, resolveUploadedImageUrl } from '../config/urls.js';
 import {
   fetchExternalProductMetadata,
   normalizeOptionalImageRef,
@@ -20,18 +21,12 @@ const slugify = (text) => {
     .replace(/--+/g, '-');
 };
 
-export const normalizeImageUrl = (url, req = null) => {
-  if (!url || typeof url !== 'string' || !url.trim()) {
-    return 'https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&w=800&q=80';
-  }
-  const trimmed = url.trim();
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:')) {
-    return trimmed;
-  }
-  const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  const baseUrl = (process.env.BACKEND_URL || (req ? `${req.protocol}://${req.get('host')}` : 'http://localhost:5000')).replace(/\/+$/, '');
-  return `${baseUrl}${cleanPath}`;
-};
+export const normalizeImageUrl = (url, req = null) =>
+  resolveUploadedImageUrl(
+    url,
+    req,
+    'https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&w=800&q=80'
+  );
 
 const formatProductForResponse = (productDoc, req = null) => {
   if (!productDoc) return null;
@@ -774,7 +769,7 @@ export const createProduct = async (req, res, next) => {
       const urls = Array.isArray(req.body.imageUrls) ? req.body.imageUrls : [req.body.imageUrls];
       urls.forEach((url, i) => {
         images.push({
-          url: normalizeImageUrl(url, req),
+          url: normalizeUploadStoragePath(url),
           public_id: '',
           isPrimary: i === pIndex,
           altText: name
@@ -976,7 +971,7 @@ export const updateProduct = async (req, res, next) => {
     if (existingImages) {
       const parsedExisting = typeof existingImages === 'string' ? JSON.parse(existingImages) : existingImages;
       updatedImages = parsedExisting.map((img) => ({
-        url: img.url,
+        url: normalizeUploadStoragePath(img.url),
         public_id: img.public_id || '',
         isPrimary: Boolean(img.isPrimary),
         altText: img.altText || product.name

@@ -3,7 +3,15 @@ import EmailLog from '../models/EmailLog.js';
 import { uploadToCloudinary } from '../config/cloudinary.js';
 import { broadcastEvent } from '../sockets/socketHandler.js';
 import { sendEmail, verifySmtpConnection } from '../services/emailService.js';
-import { getFrontendUrl } from '../config/urls.js';
+import { getFrontendUrl, normalizeUploadStoragePath, resolveUploadedImageUrl } from '../config/urls.js';
+
+const formatSettingsForResponse = (settingsDoc, req = null) => {
+  const s = settingsDoc.toObject ? settingsDoc.toObject() : { ...settingsDoc };
+  if (s.logoUrl && (s.logoUrl.includes('/uploads/') || s.logoUrl.startsWith('http://'))) {
+    s.logoUrl = resolveUploadedImageUrl(s.logoUrl, req, s.logoUrl);
+  }
+  return s;
+};
 
 // @desc    Get public store settings (Shop info, policies, delivery rules, theme)
 // @route   GET /api/settings
@@ -33,7 +41,7 @@ export const getStoreSettings = async (req, res, next) => {
     res.json({
       success: true,
       frontendUrl,
-      settings
+      settings: formatSettingsForResponse(settings, req)
     });
   } catch (error) {
     next(error);
@@ -110,17 +118,18 @@ export const updateStoreSettings = async (req, res, next) => {
       const uploadResult = await uploadToCloudinary(req.file.buffer, 'aura_fashion/branding');
       settings.logoUrl = uploadResult.url;
     } else if (req.body.logoUrl) {
-      settings.logoUrl = req.body.logoUrl;
+      settings.logoUrl = normalizeUploadStoragePath(req.body.logoUrl);
     }
 
     await settings.save();
 
-    broadcastEvent('store_settings_updated', settings);
+    const formatted = formatSettingsForResponse(settings, req);
+    broadcastEvent('store_settings_updated', formatted);
 
     res.json({
       success: true,
       message: 'Store settings updated successfully',
-      settings
+      settings: formatted
     });
   } catch (error) {
     next(error);
